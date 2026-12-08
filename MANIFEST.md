@@ -21,7 +21,7 @@ Wire `--check` into CI so a new guidance file cannot land undiscoverable. A file
 | `guidance/ESSENTIAL.md` | AUTO-LOADED at SessionStart: top most-violated rules |
 | `guidance/change-detection.md` | building or debugging anything that decides "did this change?": screen/file/page watchers, cache invalidation, sync, dedup, polling collectors |
 | `guidance/code-review.md` | self-review checklist before committing |
-| `guidance/concurrent-sessions.md` | several sessions share one checkout; worktrees, resource locks, claim-guard, "it keeps reverting" |
+| `guidance/concurrent-sessions.md` | several sessions share one checkout; worktrees, resource locks, claim guards, "it keeps reverting" |
 | `guidance/context-progress.md` | context.md and progress.md specs |
 | `guidance/debugging.md` | diagnosing issues, log analysis |
 | `guidance/deep-research.md` | research depth and methodology before producing guides or recommendations |
@@ -38,7 +38,7 @@ Wire `--check` into CI so a new guidance file cannot land undiscoverable. A file
 | `guidance/resource-awareness.md` | server resource checks |
 | `guidance/secrets-hygiene.md` | secret rotation, history rewrite, detection patterns |
 | `guidance/service-hardening.md` | restricting a service to a VPN/private interface, auditing whether a port is actually exposed, hardening a host-installed service after its installer ran, or hardening a Docker/container service for long-running reliability |
-| `guidance/shell-portability.md` | writing or debugging a shell script that has to run on both Linux/WSL hosts and a Mac |
+| `guidance/shell-portability.md` | writing or debugging a shell script that has to run on both Linux and macOS |
 | `guidance/stop-hook-safety.md` | tiered stop hook classification, guard library, Tier 3 recursion prevention |
 | `guidance/testing.md` | writing and running tests, cross-layer invariants |
 | `guidance/when-to-fan-out.md` | when to spawn subagents (Task fan-out / parallel bash / Workflow) vs stay single-agent; concurrency-safe 3-phase pattern |

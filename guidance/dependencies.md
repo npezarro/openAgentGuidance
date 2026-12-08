@@ -27,7 +27,7 @@ npm info <package-name>
 # Check for known vulnerabilities
 npm audit
 
-# Check download stats (popularity roughly equals community support)
+# Check download stats (popularity ≈ community support)
 npm info <package-name> | grep downloads
 ```
 
@@ -56,8 +56,8 @@ npm install <package> --save-dev --save-exact
 ```
 
 **After installing:**
-1. Run `npm run build`: confirm no conflicts.
-2. Run `npm test`: confirm no regressions.
+1. Run `npm run build` to confirm no conflicts.
+2. Run `npm test` to confirm no regressions.
 3. Commit `package.json` AND `package-lock.json` together.
 
 ## Updating Dependencies
@@ -80,7 +80,7 @@ npm update
 
 ### npm Arborist Crash on install/audit fix/update: Retry with npx npm@11
 
-On some hosts, `npm install`, `npm audit fix`, and `npm update` can crash inside `Arborist.buildIdealTree` with `Cannot read properties of null (reading 'edgesOut')` for certain dependency trees (seen on npm 10.9.4 across unrelated projects sharing a vitest/jsdom peer chain). This is an npm bug, not a problem with the project's own `package.json`.
+On some hosts, `npm install`, `npm audit fix`, and `npm update` can crash inside `Arborist.buildIdealTree` with `Cannot read properties of null (reading 'edgesOut')` for certain dependency trees (seen on npm 10.9.4 across unrelated repos sharing a vitest/jsdom peer chain). This is an npm bug, not a problem with the repo's own `package.json`.
 
 **Workaround:** rerun the identical command under `npx -y npm@11 <cmd>`. It resolves the tree and writes a normal `lockfileVersion: 3` lockfile.
 
@@ -149,10 +149,10 @@ For deeply nested transitive deps, scope the override to the parent:
 }
 ```
 
-**When to use:** when `npm audit fix` can't resolve the issue and the vulnerable package has a patched version available, but the intermediate dependency hasn't updated yet. This pattern works reliably for common cases such as `uuid`, `axios`, `@hono/node-server`, `esbuild`, and `http-proxy-agent`.
+**When to use:** when `npm audit fix` can't resolve the issue and the vulnerable package has a patched version available but the intermediate dependency hasn't updated yet. This pattern works well for common transitive offenders such as uuid, axios, @hono/node-server, esbuild, and http-proxy-agent.
 
 **After adding overrides:**
-1. Delete `node_modules` and `package-lock.json`, then `npm install` to regenerate cleanly. (This is the documented exception to the "never regenerate lockfiles" rule.)
+1. Delete `node_modules` and `package-lock.json`, then `npm install` to regenerate cleanly. (This is the documented exception to the lockfile rule above.)
 2. Run `npm audit` to confirm the vulnerability is resolved.
 3. Run `npm test` and `npm run build` to verify no breakage from the version bump.
 4. Commit both `package.json` and `package-lock.json`.
@@ -161,14 +161,11 @@ For deeply nested transitive deps, scope the override to the parent:
 
 Dependabot's `groups` config bundles minor+patch updates but opens individual PRs for major bumps. **Do not merge major-version Dependabot PRs autonomously, even if CI passes.**
 
-CI passing (`npm ci` + `npm test` + `npm run build`) does not guarantee the app behaves correctly with a new major version. Major bumps frequently have runtime behavior changes that tests don't catch:
-- **Tailwind v4**: drops `tailwind.config.js` in favor of CSS-based config; existing class names may break silently
-- **TypeScript 6**: tighter inference; stricter type narrowing catches things 5.x allowed at runtime
-- **ESLint 10**: drops legacy `.eslintrc` config format; rules and plugins may behave differently
-- **Vitest 4**: changed browser mode APIs; parallel test defaults changed
-- **marked v18**: breaking AST/parser changes for custom renderers
+CI passing (`npm ci + npm test + npm run build`) does not guarantee the app behaves correctly with a new major version. Major bumps frequently have runtime behavior changes that tests don't catch:
+- **Tailwind v4**: drops `tailwind.config.js` in favor of CSS-based config; existing class names may break silently.
+- **TypeScript 6**: tighter inference; stricter type narrowing catches things 5.x allowed at runtime.
+- **ESLint 9**: `eslint.config.js` (flat config) becomes the default and the CLI errors out with no fallback if it's missing. This is the version that actually breaks `npm run lint`, not v10. A repo whose `eslint`/`@eslint/js`/`globals` devDeps predate a flat config (or that added them without ever writing one) fails on every run because there is no config to find. v10 goes further and removes even the `ESLINT_USE_FLAT_CONFIG=false` legacy escape hatch.
+- **Vitest 4**: changed browser mode APIs; parallel test defaults changed.
+- **marked v18**: breaking AST/parser changes for custom renderers.
 
-**Pattern:** Dependabot major PRs are opened individually (not grouped). When reviewing the PR queue, flag these to the user rather than merging silently. The review process:
-1. Read the release notes and migration guide.
-2. Check for config format changes.
-3. Run a local smoke test of the actual app, not just `npm test`.
+**Pattern:** Dependabot major PRs are opened individually (not grouped). When reviewing the PR queue, flag these to the user rather than merging silently. The review process: read the release notes/migration guide, check for config format changes, and run a local smoke test of the actual app (not just `npm test`).

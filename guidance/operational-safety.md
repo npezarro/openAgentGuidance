@@ -5,43 +5,46 @@ Prevent feedback loops, restart storms, and cascading failures in automated syst
 
 ## Hook Loop Prevention
 
-Hooks that post automatically (to a blog, a chat channel, or your notification channel) run on every Claude turn. If a failed hook triggers a retry or starts a new Claude session, you get an infinite loop.
+Auto-posting hooks (blog publishers, chat notifiers) run on every Claude turn. If a hook failure triggers a retry or a new Claude session, you get an infinite loop.
 
 **Rules:**
 - Hooks must be fire-and-forget. Never retry on failure.
-- Hooks must not spawn new Claude sessions unless they have recursion guards.
+- Hooks must not spawn new Claude sessions without recursion guards.
 - Hooks must have timeouts (10s max). A hung webhook should not block the session.
 - If a hook fails, log the failure and continue. Do not abort the parent session.
 
 ### Stop Hook Safety Framework
 
-Sort every Stop hook into one of three tiers:
-- **Tier 1, observation:** logs or posts something and never invokes Claude. Fire-and-forget with a timeout is enough.
-- **Tier 2, verification:** runs checks such as tests or linters, and still never invokes Claude.
-- **Tier 3, Claude-invoking:** calls `claude -p` or starts a session in some other way. These hooks are the dangerous ones.
+Classify every Stop hook by what it does:
 
-Every Tier 3 hook must source a shared guard library rather than carrying its own inline copy of the guards. The library should provide:
-- **Env var circuit breaker:** the hook sets a marker variable such as `IN_STOP_HOOK=1` before it invokes Claude, and exits right away if that marker is already set.
-- **PID lockfile:** only one instance of the hook can run at a time.
-- **Per-hour rate limiter:** a hard cap on invocations per hour, so a guard that fails still has a ceiling.
+- **Tier 1, observation:** logs or posts to your notification channel. Fire-and-forget, timeout, no retries.
+- **Tier 2, verification:** inspects state (unpushed commits, failing builds) and may block the stop once. Must never block twice in a row for the same reason.
+- **Tier 3, Claude-invoking:** runs `claude -p` or otherwise starts a model session. These are the dangerous ones.
 
-**Lesson:** one Stop hook ran a session scorer (`claude -p` with a small model) every time a session exited. When the scorer's own session exited, it re-triggered the hook. That produced thousands of recursive sessions in a day and used most of a week's token budget. The fix was an env var guard plus a content pattern match, and those guards were then standardised in the shared library.
+Every Tier 3 hook must use a shared guard library rather than its own inline checks, and the guard must provide all three:
+1. **Env var circuit breaker:** set a variable (e.g. `IN_STOP_HOOK=1`) before invoking Claude; exit immediately at the top of the hook if it is already set.
+2. **PID lockfile:** only one instance runs at a time; a stale lock (dead PID) is reclaimed.
+3. **Per-hour rate limiter:** hard cap on invocations per hour, after which the hook exits without running.
+
+**Lesson:** a Stop hook that runs a scorer via `claude -p` on every session exit will re-trigger itself when the scorer's own session exits. Without a guard this produced thousands of recursive sessions in a day and consumed most of a week's usage budget. Guard by env var and by matching the content of the session that is exiting, not by one or the other.
 
 ## Concurrent Sessions in One Checkout
 
-If several agent sessions share one working tree, they overwrite each other's edits, branch switches and stashes.
-- **Use one worktree per session** (`git worktree add ../<repo>-<task> -b claude/<task>`). Never run two sessions against the same checkout.
-- **Use real locks for singletons.** Anything that must run once at a time (a deploy, a migration, a sync job) needs an actual lock, for example `flock`. A convention like "check whether someone else is doing it" is not a lock.
-- **Diagnostic order when changes keep reverting:** first look for another session or process writing to the same tree, then check for a generator or sync job that regenerates the file, and only after that suspect your own edit.
+Multiple sessions working in the same checkout will overwrite, revert, or commit each other's work, and none of them can see the others.
+
+- **One worktree per session.** Never let two sessions edit the same working tree. Use `git worktree add` for each session's task.
+- **Real locks for singletons.** Anything that must run once at a time (a deploy, a migration, a cron job) takes an actual lock (`flock`, lockfile with PID check), not a convention.
+- **A claim guard as a backstop.** A PreToolUse hook that records which session claimed a file and denies edits from another session catches what the first two miss.
+- **When something keeps reverting:** check for another live session in the same checkout first, then for a cron or sync job regenerating the file, before debugging your own edit.
 
 ## Job Recovery Safety
 
 When a service recovers persisted jobs on startup:
 - **PID alive:** Re-attach and monitor for completion. Do not re-execute.
-- **PID dead:** Extract partial output, mark the job as failed, and notify the user. Do not re-run it automatically.
-- **Multi-turn job partially complete:** Re-queue from the last completed turn, not from scratch.
+- **PID dead:** Extract partial output, mark as failed, notify the user. Do not re-run automatically.
+- **Multi-step job partially complete:** Re-queue from the last completed step, not from scratch.
 
-**Never** automatically re-execute a failed job. The job itself may have caused the failure (for example, it deployed the service that was running it). Automatic re-execution would repeat the failure.
+**Never** automatically re-execute a failed job. The failure may have been caused by the job itself (e.g., it deployed the service that runs it). Automatic re-execution would repeat the failure.
 
 ## Postmortem Template
 
@@ -63,67 +66,68 @@ Add the entry to the project's `context.md` under a "Known Issues" or "Incident 
 
 When bulk-deleting content on external platforms (video hosts, social media, cloud storage), apply strict safeguards:
 
-1. **Gather and confirm first:** Build the full list of items to be removed and show it to the user for confirmation before deleting anything. This catches mistakes in date ranges, filters, or account selection.
-2. **Restrict to safe content types:** Only auto-generated or temporary content is eligible for bulk deletion (for example, unlisted short clips or draft posts). Never bulk-delete public, private, or manually curated content.
-3. **Filter by metadata:** Use duration, privacy status, date range, and ownership filters to exclude anything that shouldn't be touched. For example, when deleting short clips, filter to <=90s so full-length videos are skipped.
+1. **Gather and confirm first:** Build the full list of items to be removed and present it to the user for confirmation before deleting anything. This catches mistakes in date ranges, filters, or account selection.
+2. **Restrict to safe content types:** Only auto-generated or temporary content is eligible for bulk deletion (e.g., unlisted short clips, draft posts). Never bulk-delete public, private, or manually curated content.
+3. **Filter by metadata:** Apply duration, privacy status, date range, and ownership filters to exclude anything that shouldn't be touched (e.g., skip full-length videos when deleting shorts by filtering to <=90s).
 
-**Why:** Platform deletions are irreversible. A wrong date range or a missing filter can wipe out manually curated content. The confirmation step and the content-type restriction mean only disposable items are at risk.
+**Why:** Platform deletions are irreversible. A wrong date range or missing filter can wipe out manually curated content. The confirmation step and content-type restriction ensure only disposable items are at risk.
 
 ## Verify Before Asserting
 
-Don't claim the user did something (submitted an application, sent an email, published a post) unless an authoritative source confirms it. Prep materials, drafts, or related files do NOT show that the action was completed.
+Don't claim the user did something (submitted an application, sent an email, published a post) unless you can verify it through an authoritative source. The existence of prep materials, drafts, or related files does NOT confirm the action was completed.
 
-**Why:** An agent once told someone the user had applied to a role because prep materials existed in cloud storage. The application had never been submitted, so incorrect context reached a third party.
+**Why:** An agent asserted the user had applied to a role because prep materials existed in their drive. The application was never submitted, and the wrong claim was passed on to a third party.
 
 **How to verify:**
-- **Applications/emails:** Check the sent folder or the confirmation email.
-- **Blog posts:** Check the CMS or the live URL.
-- **Deploys:** Check process manager status and server logs.
-- **Git pushes:** Check `git log origin/main` or `gh pr list`.
-- **Any user action:** Look for the completion artifact, not the preparation artifact.
+- **Applications/emails:** Check the sent folder for the sent message or a confirmation
+- **Blog posts:** Check the live URL
+- **Deploys:** Check the process manager status and server logs on the server itself
+- **Git pushes:** Check `git log origin/main` or `gh pr list`
+- **Any user action:** Look for the completion artifact, not the preparation artifact
 
 ## Rule Digest
 
-One line per lesson.
+One line per lesson, in the order they were learned.
 
-- **Self-deploy loop prevention:** Never deploy or restart a service from inside a job that service spawned.
-- **Restart-recovery loop:** If a deploy is triggered from outside while a recoverable job is running, it can loop forever (deploy, kill, restart, recover, deploy). Cap recovery attempts per job, and defer deploys while jobs are active.
-- **Restart storm detection:** More than 5 restarts in under 5 minutes is a storm. Run `pm2 stop <name>` (or your process manager's equivalent) first, read the logs, fix the root cause, then start it again.
-- **Restart storm metric:** Base storm detection on a counter that resets, such as PM2's `unstable_restarts`. Do not use a cumulative counter like `restart_time`, which never resets and eventually flags every healthy long-lived process.
-- **`pipefail` + `grep -c` silent failure:** Use `grep -c 'pattern' || true`. `grep -c` already prints `0` when nothing matches, so the exit code only needs suppressing; adding a fallback `echo 0` prints the count twice.
-- **A pipeline reports the LAST command's exit code:** Never end a pipeline with `&& echo "<success>"`, because the message can print even when an earlier stage failed.
-- **A blanket rename across executable files is a destructive edit:** A repo-wide `sed` looks like a rename but behaves like a rewrite. Scope it to the files you have reviewed and check the diff.
-- **Programmatic edits to a shared config must preserve formatting:** Rewriting a JSON config with `json.dump(...)` reformats the **whole file**. Make targeted edits, or keep the original key order and indentation.
-- **Regenerating from a source of truth deletes whatever exists only live:** When a live artifact (crontab, DNS zone, firewall ruleset, service config) is generated from a checked-in source, the source falls **behind** as soon as someone edits the live copy. Diff live against source and back-port the differences before you regenerate.
-- **Headless Claude CLI needs an explicit permission mode:** Every `claude -p` run without a TTY (cron, subprocess, server route, background job) must set a permission mode that cannot block on an interactive prompt, such as `--dangerously-skip-permissions` in a sandbox or a scoped allowlist. Otherwise it hangs or exits silently.
-- **Claude CLI rate-limit detection in service wrappers:** After collecting stdout from any `claude -p` subprocess, check it for rate-limit patterns before treating it as valid output.
-- **`set -e` makes post-hoc exit-code capture dead code:** Capture the exit code in the same statement (`cmd || rc=$?`) so `set -e` never sees the failure.
-- **`set -e` kills functions that end in a guarded `&&`:** Write `if [ -n "$VERBOSE" ]; then log "$*"; fi` instead (an `if` whose condition is false returns 0), or end the function with `|| true` or an explicit `return 0`.
-- **Cron output redirected into root-owned dirs dies silently:** A non-root crontab line that redirects into `/var/log/` fails before the command even runs. Log to a directory the cron user owns.
-- **Unattended jobs that take irreversible external actions:** A job that spends, sends, cancels or files something needs five guards: a check on identity, a cap on magnitude, an idempotency state file, a `--dry-run` that stops just before the irreversible call, and a report on every outcome.
-- **Health monitor self-exclusion:** Any monitoring daemon that calls `pm2 jlist` and loops over processes must exclude its own process name from the health checks.
-- **Shared poller resource gates must be scoped to the executing machine:** If several machines share a polling function, a memory or disk gate must measure the host that will run the work. Add a flag such as `skipMemoryWatchdog` for callers on other hosts.
-- **Never leave a repo's main checkout on a merged feature branch:** First confirm the current branch is a strict subset of `origin/<default>` (`git diff origin/main HEAD --stat` should be empty or show only default-branch changes). Then run `git checkout main && git merge --ff-only origin/main`.
-- **Never inline single-quoted code in `ssh host 'block'`:** The whole remote command is already wrapped in single quotes, so any single quote inside the block ends the string. Use a quoted heredoc (`ssh host bash -s <<'EOF'`) or copy a script over and run it.
-- **Use the SSH config alias, not a bare IP:** `ssh x.x.x.x` skips the `Host` entry that carries the correct user and key, and fails with "Permission denied (publickey)".
-- **Audit the Claude Code version on every host before upgrading:** Pin fan-out and search defaults first, because new versions can change them.
-- **Unpinned Docker installs make rebuilds a silent no-op:** Cached layers keep the old version. Pin versions so a rebuild actually changes something. Also, `docker exec` runs as root by default, so probing a user-installed CLI's auth that way false-alarms; pass `-u <user>`.
-- **Sandbox strict network allowlists may not work everywhere:** Settings such as `sandbox.network.strictAllowlist` can break inside Docker bridge networks or on WSL hosts. Test on the actual host before you rely on them.
-- **A recovery action that cannot fix the condition must be gated on classifying the condition first:** Restarting a process cannot fix an expired credential or a full disk. Find out what is wrong before you act.
-- **A retry cap must not be spent on an infrastructure outage:** A bounded-retry loop (MAX_ATTEMPTS, cron every N minutes) permanently kills every in-flight job when a dependency is down longer than cap x interval. Don't count outage failures against the cap.
-- **A 429 or 503 from a dependency is about its quota, not about the row:** Refund the retry attempt.
-- **A watchdog that kills processes out of band must record a kill reason:** Otherwise the death looks like a normal exit and gets recorded as success.
-- **A two-signal liveness check is only as strong as its weaker signal:** If extraction of one signal silently returns empty, the check is weakened without any warning. Treat an empty signal as a failure.
-- **A recurring job that emails only on success makes an outage look like a quiet day:** Report every run, or alert when an expected report is missing.
-- **A boot-only reaper misses jobs stranded inside a process that is still running:** Reap on a schedule too, not just at startup.
-- **A skipped step reported as informational text will be skipped indefinitely:** Make skips fail or surface as warnings that need action.
-- **Gate a destructive remedy on a positive match:** Never gate it on "not one of the known-benign cases".
-- **On WSL2, one heavy session can OOM the whole VM:** That kills every session and every service at once. Cap WSL memory in `.wslconfig` (it takes effect after `wsl --shutdown`) and keep concurrent heavy builds to a minimum.
-- **A WSL start-at-boot scheduled task must run as the user who owns the distro (S4U logon), not SYSTEM:** Under SYSTEM it starts the wrong instance or nothing at all.
-- **`systemctl --user` fails on hosts with no user D-Bus (common on WSL):** Write heal and automation scripts so they don't need the bus, using cron, the process manager, or direct commands.
-- **A long-lived PM2 daemon can desync so that `pm2 restart` reports "Process <id> not found" for every process:** Only `pm2 update` or `pm2 resurrect` fixes it. That restarts all services, so a human should approve it.
-- **A benign-skip guard on a nightly job needs a consecutive-skip backstop:** Alert after N skips in a row, so a guard stuck on "skip" doesn't disable the job forever.
-- **A stale Claude Code CLI can accept a newer `--model` id and quietly serve an older model:** Check the model actually served (`--output-format json`, read `modelUsage`) on the exact host and PATH in use. Don't stop at confirming the flag was accepted, because login shells can resolve a different `claude` than interactive ones.
-- **A headless `claude -p` batch caller needs three things:** a timeout sized for real concurrency, an explicit `--model` and `--effort`, and a non-zero exit if any item fails.
-- **For a logical delete that updates an index and also removes a resource irreversibly, write the index first and remove the resource last:** A crash between the two steps then leaves an orphaned resource you can recover, instead of an index row that is stuck and can't be deleted.
-- **Clear a retry/backoff cooldown with a success check right after the corrective action, not only on the next scheduled poll:** Otherwise a success that is consumed instantly still waits out the old cooldown before the system can respond to the next need.
+- **Self-Deploy Loop Prevention**: Never deploy or restart a service from within a job that service spawned.
+- **Restart-Recovery Loop**: A deploy triggered externally while a recoverable job runs can loop forever (deploy, kill, restart, recover, deploy); cap recovery attempts per job and defer deploys while jobs are active.
+- **Restart Storm Detection**: More than 5 restarts in under 5 minutes is a storm: stop the process first (e.g. `pm2 stop <name>`), read the logs, fix the root cause, then start it again. Key detection on the crash-loop counter that resets (e.g. PM2's `unstable_restarts`), not a cumulative restart count that never resets.
+- **Bash `pipefail` + `grep -c` Silent Failure**: Use `grep -c 'pattern' || true`. `grep -c` already outputs `0` on no match; it only needs the exit code suppressed, not a fallback echo.
+- **A Pipeline Reports the LAST Command's Exit Code**: Never end a pipeline with `&& echo "<success>"`; the message reflects only the final command.
+- **Blanket Rename Across Executable Files Is a Destructive Edit**: A repo-wide `sed` looks like a rename and behaves like a rewrite. Scope it, review the diff, and run the tests.
+- **Programmatic Edits to a Shared Config Must Preserve Formatting**: Rewriting a JSON config with `json.dump(...)` reformats the whole file. Make targeted edits or preserve the original indentation and key order.
+- **Regenerating From a Source of Truth Deletes Whatever Only Exists Live**: When a live artifact (crontab, DNS zone, firewall ruleset, service config) is generated from a checked-in source, the source drifts behind the moment anyone edits the live copy. Diff live against source and fold live-only entries back before regenerating.
+- **Headless Claude CLI Needs a Non-Interactive Permission Mode**: Every `claude -p` invocation without a TTY (cron, subprocess, server route, background job) must pass a permission mode that never prompts (`--dangerously-skip-permissions` or an explicit allowed-tools list), or it hangs or fails.
+- **Claude CLI Rate Limit Detection in Service Wrappers**: After collecting stdout from any `claude -p` subprocess, check for rate limit patterns before treating the output as valid.
+- **`set -e` Makes Post-Hoc Exit-Code Capture Dead Code**: Capture the exit code in the same statement (`cmd || rc=$?`) so `set -e` never sees the failure.
+- **`set -e` Kills Functions Ending in a Guarded `&&`**: Use `if [ -n "$VERBOSE" ]; then log "$*"; fi` (an `if` whose condition is false returns 0), or end the function with `|| true` or an explicit `return 0`.
+- **Cron Output Redirects Into Root-Owned Dirs Die Silently**: A non-root crontab line that redirects into `/var/log/` fails before the job runs. Log to a user-writable path.
+- **Unattended Jobs That Take Irreversible External Actions**: A job that spends, sends, cancels or files needs five guards: gate on identity, cap the magnitude, an idempotency state file, a `--dry-run` that stops just before the irreversible call, and a report on every outcome.
+- **Health Monitor Self-Exclusion**: Any monitoring daemon that lists processes (e.g. `pm2 jlist`) and acts on them must exclude its own process name.
+- **Verify a Third-Party CLI's Auth Tier Still Works Before Depending on It**: Free and bundled auth tiers for model CLIs get deprecated; a headless call then fails with an eligibility error. Check periodically, and when switching to a replacement agentic CLI, call it through a wrapper that denies file writes, shell and browser actions, since a `--sandbox` flag alone may not stop its write tools.
+- **Shared Poller Resource Gates Must Be Scoped to the Executing Machine**: A memory or disk watchdog in a poller shared across hosts must check the host that runs the work; add a flag to skip it where it does not apply.
+- **A Repo's Main Checkout Must Never Be Left on a Merged Feature Branch**: Verify the current branch is a strict subset of `origin/<default>` first (`git diff origin/main HEAD --stat` should be empty or default-only), then `git checkout main && git merge --ff-only origin/main`.
+- **Never Inline Single-Quoted Code in `ssh host 'block'`**: The whole remote command is wrapped in single quotes, so any single quote inside breaks it. Pipe a script over stdin (`ssh host bash -s < script.sh`) instead.
+- **Audit the Claude Code Version on Every Host**: Pin fan-out and search defaults before upgrading; hosts drift apart silently.
+- **Unpinned Docker Installs Make Rebuilds a Silent No-Op**: Pin versions so a rebuild actually changes something. Probe the CLI as the user it runs as, not via `docker exec` as root, or auth checks false-alarm.
+- **Network Strict Allowlists May Not Work Inside Docker Bridges or WSL**: Test sandbox network allowlisting on the actual host topology before relying on it.
+- **A Recovery Action That Cannot Fix the Condition Must Be Gated on Classifying the Condition First**: Restarting a service does not fix an expired credential or a full disk; classify, then act.
+- **A Retry Cap Must Not Be Spent on an Infrastructure Outage**: A bounded-retry loop (MAX_ATTEMPTS, cron every N minutes) permanently kills every in-flight job when the dependency is down longer than cap x interval.
+- **A 429 or 503 From a Dependency Is a Verdict on Its Quota, Not on the Row**: Refund the retry attempt.
+- **A Watchdog That Kills Out of Band Must Set a Kill Reason**: Otherwise the death reads as success.
+- **Use SSH Config Aliases, Not Bare IPs**: A bare-IP `ssh` matches no `Host` entry, so it picks up the wrong user and key and fails with "Permission denied (publickey)".
+- **A Two-Signal Liveness Check Is Only as Strong as Its Weaker Signal**: A silently empty extraction degrades it without warning; treat empty as a failure.
+- **A Recurring Job That Reports Only on Success Makes an Outage Indistinguishable From a Quiet Day**: Report every run, or alert on missing runs.
+- **A Boot-Only Reaper Misses Jobs Stranded Inside a Still-Running Process**: Reap periodically, not only at startup.
+- **A Script That Reports a Skipped Step as Informational Text Will Have That Step Skipped Indefinitely**: Make skips fail loudly or exit non-zero.
+- **A Destructive Remedy Must Be Gated on a Positive Match**: Never on "not one of the known-benign cases".
+- **A Single Agent Session on WSL2 Can OOM the Whole VM**: Cap WSL memory in `.wslconfig` below host RAM; an OOM kills every session and every service at once.
+- **A WSL Start-at-Boot Scheduled Task Must Run as the Distro-Owning User**: Use S4U ("run whether user is logged on or not"), not SYSTEM, or the distro does not start.
+- **Automation Must Not Assume `systemctl --user` Works**: Hosts without a user D-Bus (common on WSL) fail every call; keep heal and automation scripts bus-free.
+- **Sunset a Repo From Autonomous Automation by Adding It to a Protected List**: Deleting it from the target list alone lets discovery re-add it.
+- **A Desynced Process Manager Daemon Fails Restarts for Every Process**: When `pm2 restart` reports "Process <id> not found" for everything, only `pm2 update` or `pm2 resurrect` fixes it, and that touches all services, so it is a human decision.
+- **A Benign-Skip Guard on a Nightly Job Needs a Consecutive-Skip Backstop**: Alert after N skips in a row.
+- **A Claude Code CLI Can Accept a `--model` ID That Doesn't Serve What It Claims**: A stale CLI accepts a newer ID and silently serves an older model; a current CLI accepts a nonexistent ID, prints only a stderr warning, exits 0, and answers on a fallback model. Verify the served model (`--output-format json`, read `modelUsage`) on the exact host and PATH in use, and confirm the ID exists (`GET /v1/models/<id>`; `not_found_error` means no such model).
+- **A Headless `claude -p` Batch Caller Needs Limits**: Size the timeout to real concurrency, pass explicit `--model` and `--effort`, and exit non-zero if any item fails.
+- **A Logical Delete Spanning an Index Update and an Irreversible Removal Must Write the Index First**: Remove the resource last, so a crash between steps leaves an orphaned but recoverable resource instead of a stuck, undeletable index row.
+- **A Retry Cooldown Must Be Cleared by a Confirmed-Success Check Right After the Corrective Action**: Not only on the next scheduled poll; otherwise a success that is consumed instantly still pays out the old cooldown before the system can respond to the next need.

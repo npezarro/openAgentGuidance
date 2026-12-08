@@ -2,48 +2,54 @@
 # Git Workflow
 
 ## Branch Rules
-- Never commit directly to `main`.
+- Never commit directly to `main` (or whatever the default branch is).
 - Use the branch assigned to you. If none exists, create one: `agent/<task-name>` or `claude/<task-name>`.
-- **Avoid `test-` as a branch prefix.** Some repos have rulesets or branch protection that silently reject pushes to `test-*` branches. There is no error; the branch just never appears on the remote. Use names like `add-tests-<module>` or `<module>-tests-<run>` instead.
+- **Avoid `test-` as a branch prefix.** Some repos have rulesets or branch protection that silently reject pushes to `test-*` branches: there is no error, and the branch just never appears on the remote. Use descriptive names like `add-tests-<module>` or `<module>-tests-<run>`.
 - Commit messages explain **why**, not just what. Large commits are fine; don't split work artificially.
 - Before committing:
   1. `git status` to verify no unintended files are staged.
   2. `git diff` to review the actual changes.
   3. Confirm no `.env`, secrets, or key files are included.
-  4. **Update `context.md`** (current state, open items, what the next agent needs to know). This is mandatory on the final commit of a branch (before creating a PR) or at session wrap-up. It is not required on every intermediate commit.
+  4. **Update `context.md`**: mandatory on the final commit of a branch (before creating a PR) or at session wrap-up. Not required on every intermediate commit.
   5. **Update `progress.md`**: add an entry for the work being committed.
 - Push: `git push -u origin HEAD`. Retry network failures up to 4x with backoff (2s, 4s, 8s, 16s). Do not retry auth failures.
+- Resolve the default branch rather than assuming `main`; some repos use `master`:
+  ```bash
+  gh repo view --json defaultBranchRef -q .defaultBranchRef.name
+  ```
 
 ## All Deliverables Go in Repos
-When creating scripts, tools, project assets, analysis docs, reference files, or any other output, **always put them in a git repo** (for example under `$HOME/repos/`) and push to the remote. Never leave files as loose filesystem artifacts. The remote is the source of truth. If a new project or tool set doesn't have a repo yet, create one with `gh repo create`.
+When creating scripts, tools, project assets, analysis docs, reference files, or any other output, **always put them in a git repo** and push to GitHub. Never leave files as loose filesystem artifacts; the user should not have to dig around the filesystem for deliverables. GitHub is the source of truth. If a new project or tool set has no repo yet, create one with `gh repo create`.
 
-**This is the most common mistake.** Sessions routinely create useful files and then forget to commit, forget to push, or save them outside a repo. Local-only files are inaccessible between sessions. Treat every file write as incomplete until it is committed and pushed.
+**This is the most common mistake.** Sessions routinely create useful files and then forget to commit, forget to push, or save them outside a repo. Local-only files are invisible between sessions. Treat every file write as incomplete until it is committed and pushed.
 
 ## Every Repo Gets a README and Description
-Every repo must have a `README.md` and a GitHub repo description. When creating a new repo or working in one that's missing either, add them.
+Every repo must have a `README.md` and a GitHub repo description. When creating a new repo, or working in one that is missing either, add them.
 
-- **README.md**: what it does (1-2 sentences), how to set it up, and how to run or use it. A developer should understand the project in 60 seconds.
+- **README.md**: what it does (1-2 sentences), how to set it up, and how to run/use it. A developer should understand the project in 60 seconds.
 - **GitHub description**: set via `gh repo edit <owner>/<repo> --description "one-line summary"`.
 
-Both are required when running `gh repo create`. Use the `--description` flag on creation and add the README in the initial commit.
+Both are required on `gh repo create`: use the `--description` flag and add the README in the initial commit.
 
 ## Always Commit and Push Written Files
 When creating or modifying files in any repo, **commit and push in the same step**. Don't move on with untracked or uncommitted files sitting in a repo. Writing a file does not commit it.
 
-Never leave commits unpushed. Unpushed commits are invisible to other sessions, collaborators, and the deploy pipeline. Treat file creation + `git commit` + `git push` as one atomic operation; if any step fails, diagnose and fix it before moving on.
+Never leave commits unpushed. Unpushed commits are invisible to other sessions, collaborators, and deploy pipelines. Treat file creation + `git commit` + `git push` as one atomic operation; if any step fails, diagnose and fix it before moving on.
 
 **Common gap:** when working across several repos in one session, it's easy to push some and forget others. After a multi-repo task, run `git status` in each one.
 
-## Staging Hygiene (any repo with in-flight work)
+**Verify the operation that publishes, not the local step before it.** A commit that succeeded locally can still be rejected at push time (see the email-privacy section below).
 
-Any checkout can hold uncommitted work from a previous or concurrent session, and a blanket add silently ships it under your commit message. This is not limited to "shared" repos; it applies everywhere.
+## Staging Hygiene (ANY repo)
+
+Any checkout can hold uncommitted work from a previous or concurrent session, and a blanket add silently ships it under your commit message. This is not a "shared repo" rule; it applies everywhere. A blanket add in a repo nobody considered "shared" can sweep a half-finished feature, a scratch script, and a settings change into an unrelated commit.
 
 The check is cheap and unconditional: **run `git status` BEFORE staging.** If the tree holds anything you didn't touch, name your paths explicitly.
 
-- **Stage explicit paths; never `git add -A` or `git add .`** A blanket add sweeps whatever another agent left uncommitted into *your* commit, including secrets. Name the files you touched: `git add guidance/foo.md scripts/bar.sh`.
+- **Stage explicit paths, never `git add -A` / `git add .`.** Name the files you touched: `git add guidance/foo.md scripts/bar.sh`.
 - **Never `--no-verify` on a public repo.** A pre-commit sensitive-identifier scanner is the last line of defense before a username, internal path, or token reaches a public repo. If the scanner blocks you, sanitize the content; don't override.
-- **Before committing, confirm ONLY your files are staged.** If you see files you didn't touch, unstage them (`git restore --staged <path>`). They belong to someone else.
-- Review `git show --stat` before pushing. If something foreign slipped in, reset the commit and re-make it with explicit paths.
+- **Before committing, confirm ONLY your files are staged.** Unstage anything you didn't touch (`git restore --staged <path>`); it belongs to someone else.
+- Review `git show --stat HEAD` before pushing. If the commit swept in foreign files, reset it and re-make it with explicit paths.
 
 ## Creating PRs (with retry)
 
@@ -76,7 +82,7 @@ else
 fi
 ```
 
-**Never fall back to a "create manually" URL.** If `gh pr create` fails after 3 retries, diagnose the error (auth, branch not found, network) and fix it. Do not tell the user to create the PR manually.
+**Never fall back to a "create manually" URL.** If `gh pr create` fails after 3 retries, diagnose the error (auth, branch not found, network) and fix it.
 
 - Do **not** enable auto-merge unless explicitly asked.
 
@@ -92,62 +98,107 @@ await octokit.rest.pulls.create({ head: branch, ... });
 await octokit.rest.pulls.create({ head: `${owner}:${branch}`, ... });
 ```
 
-**Why:** GitHub needs a few seconds to index a newly-pushed branch, and unqualified names fail more often in that window. Also add a ~3s delay before calling `pulls.create` after a push event, use up to 5 attempts, and retry on "invalid head". `gh pr create` handles qualification internally; this only applies to direct API use (e.g., in bots).
+**Why:** GitHub needs a few seconds to index a newly-pushed branch, and unqualified names fail more often in that window.
 
-## If You Run an Auto-Merge Bot
+**Also:** add a 3s delay before `pulls.create` after a push event, set `maxAttempts` to 5, and retry on "invalid head" errors. `gh pr create` handles qualification itself; this applies only to direct API use (e.g. in bots).
 
-If your setup has a bot that opens and squash-merges PRs from pushed branches, these rules apply:
+## Working With an Auto-Merge Bot
 
-- **Racing it is normal.** After a push, the remote branch vanishing and `gh pr create` failing with "No commits between main and `<branch>`" or "Head sha can't be blank" means the bot already merged. Treat it as **success**. Find its PR with `gh pr list --state all --head <branch>`; do not re-push or open a duplicate (a retry can produce a second merged PR for one logical change).
-- **Verify by content, not ancestry.** A squash commit is NOT an ancestor of your local commit (`git merge-base --is-ancestor` returns false, and `git branch --merged` reports the branch unmerged). Use `git diff origin/main <mine> -- <file>`, or confirm every added line is present in `git show origin/<default>:<file>`. When grepping lines, use `grep -Fqx -- "$line"`; without `--`, a line starting with `-` (a markdown bullet) is parsed as an option and yields false negatives.
-- **Default branch is not always `main`.** Resolve it: `gh repo view --json defaultBranchRef -q .defaultBranchRef.name`.
-- **Opt-out bots merge everything.** If the bot merges every non-draft PR from any pushed branch, pushing a branch you don't want merged is not safe by default:
-  - Add product/design repos (those with real human or design branches) to the bot's repo denylist **before** their first push, not after the first incident. The same applies to any repo that will run parallel agents pushing WIP branches.
-  - A per-commit opt-out marker in the commit subject (e.g. `[no-automerge]`) is the fast mitigation if your bot supports one.
-  - `gh pr create --draft` right after `git push` is NOT reliable: the bot can open and merge a non-draft PR within seconds, before your call runs. Converting to draft only works on a PR that exists before the bot sees the push.
-  - For a CI-only check of unfinished work, don't push the branch at all. Run tests locally or trigger CI via `workflow_dispatch`. If it merges anyway and the squash matches your work, `git rebase --onto origin/main <first-pushed-sha>` and continue.
-  - If WIP already got squash-merged, land the real content on `main` yourself afterward (`git checkout origin/<branch> -- <owned paths>`) rather than fighting the squash.
-- **Branch-pattern rules must not bypass verification.** If a branch prefix (e.g. `fix-*`) is meant to go through a verification gate before merging, make sure the bot doesn't blind-merge that prefix on push first.
-- **Shared checkouts can switch branches mid-operation.** For a clean single-file commit in a checkout other jobs also use, build the commit via a temp index (`GIT_INDEX_FILE=<tmp> git read-tree` + `git commit-tree`) and push with an explicit refspec (`git push origin <sha>:refs/heads/<branch>`) rather than trusting the ambient staging area or HEAD.
+If your setup runs a bot that opens and squash-merges PRs for pushed branches, these rules apply.
+
+**Assume it merges every non-draft pushed branch unless the repo is excluded.** Opt-out bots will merge one-off design or WIP branches within seconds, with no review step.
+- Prefer a repo-level denylist for any repo with real human or design branches, or with parallel agents pushing WIP checkpoints. Add the repo **before its first push**, not after the first incident.
+- A per-commit marker in the head commit subject (e.g. `[no-automerge]`) is a fast per-push mitigation if your bot supports one.
+- `gh pr create --draft` right after `git push` is **not** reliable: the bot can open and merge a non-draft PR before your call runs. Converting to draft only works on a PR that exists before the bot sees the push.
+- For a CI-only check of unfinished work, don't push the branch at all: run tests locally or trigger CI via `workflow_dispatch`.
+- If it merges anyway and the squash tree matches your work, `git rebase --onto origin/main <first-pushed-sha>` and continue rather than fighting it. Or land the intended content on `main` yourself (`git checkout origin/<branch> -- <owned paths>`).
+
+**After pushing, "No commits between main and `<branch>`" / "Head sha can't be blank" from `gh pr create` is SUCCESS, not failure.** The bot already landed it.
+- Find its PR with `gh pr list --state all --head <branch>` and reuse that number. Confirm with `gh pr view <n> --json state,mergedAt`.
+- **Do not retry the push.** A retry can produce a second merged PR for one logical change: misleading history even when the diff is identical.
+
+**Verify by content, not ancestry.** A squash commit is not an ancestor of your local commit, so `git merge-base --is-ancestor` and `git branch --merged` both report "unmerged" even though the content landed. Check content instead:
+
+```bash
+git fetch origin && git log --oneline -3 origin/main
+git cat-file -e origin/main:<path> && echo "landed on main"
+git diff HEAD origin/main -- <paths> --stat   # empty == merged content is identical
+```
+
+When verifying individual added lines with grep, use `grep -Fqx -- "$line"`. Without the `--`, any line starting with `-` (a markdown bullet) is parsed as an option and silently reports false negatives.
+
+**Follow-up fixes after an auto-merge go on a FRESH branch off main.** The bot deletes the branch after squash-merging. Pushing a second commit to that same branch conflicts every time (main has one squashed commit; your branch has the originals), and `gh pr create` fails because the branch no longer exists server-side. Instead:
+
+```bash
+git checkout -b <new> origin/main
+git checkout <old-branch> -- <only the changed files>
+# commit, push the new branch, close the stale PR
+git ls-remote --heads origin <new>   # verify the push landed; local origin/<branch> refs go stale
+```
+
+**Shared checkouts can switch branches mid-operation** when concurrent jobs use the same working tree. For a clean single-file commit, don't trust the ambient staging area: build the commit via a temp index (`GIT_INDEX_FILE=<tmp> git read-tree` + `git commit-tree`) and push via an explicit refspec (`git push origin <sha>:refs/heads/<branch>`).
+
+**Branch-prefix lanes that have their own verification gate must not be blind-merged on push.** If a downstream checker verifies `fix/*`-style branches before merging, make sure the bot skips those prefixes, or the verification never gets to run.
 
 ## Branch Hygiene
 
 Open PRs that sit unmerged cause cascading merge conflicts across all other branches. **This is the #1 cause of stuck work.**
 
 - **Merge PRs promptly.** When a PR is ready and has no review requirement, merge it in the same session: `gh pr merge <number> --merge --delete-branch`. If the merge fails, retry once after 5s; if it still fails, report the specific error.
-- **Rebase before opening a PR.** `git fetch origin && git rebase origin/main`, resolve conflicts, then push. A PR should be mergeable when created.
-- **One branch per task.** No duplicate or abandoned branches.
-- **Clean up stale branches.** At session start, check `gh pr list --state open` and `git branch -a`. If a branch has been idle for more than a few days, rebase and merge it, or close it.
-- **Prune before scanning.** Run `git remote prune origin` before enumerating with `git branch -a` / `-r`. Otherwise refs for branches already deleted on the remote inflate "open branch" counts.
-- **Automation cap/dedup gates MUST use `git ls-remote`, not `git branch -r`.** Remote-tracking refs are only refreshed on fetch and are racy even with pruning. For cap checks and backlog gates, query the remote: `git ls-remote --heads origin 'claude/auto-*'`.
-- **In a forked checkout, `gh` may silently resolve against `upstream` instead of `origin`.** A PR number that exists upstream will look valid even though you don't own it. **Always pass `--repo <owner>/<name>`** when viewing, merging, closing, or commenting on a PR in a checkout that might be a fork. The danger is not a bad merge decision; it's acting on a repo outside your control.
-  - **Fix the generator, not just the consumer.** If a bare `gh` call runs inside a loop or inventory builder, make it pass `--repo` (derived from `git remote get-url origin`) so phantom upstream entries never enter the inventory. Don't leave a recurring manual skip as the permanent mitigation.
+- **Rebase before opening a PR.** `git fetch origin && git rebase origin/main` and resolve conflicts before pushing. A PR should be mergeable when created.
+- **One branch per task.** Don't create multiple branches for one feature or leave abandoned branches behind.
+- **Clean up stale branches.** At session start, check `gh pr list --state open` and `git branch -a`. A branch open for more than a few days without activity: rebase and merge it, or close it.
+- **Prune remote-tracking refs before scanning.** Run `git remote prune origin` before enumerating with `git branch -a`/`-r`. Unpruned refs for deleted branches inflate "open branch" counts; in practice half the "open branches" a scanner reports can be phantoms.
+- **Automation cap/dedup gates MUST use `git ls-remote`, not `git branch -r`.** Remote-tracking refs are only refreshed on fetch, and pruning in the same script is still racy. For cap checks, backlog gates, and anything that needs the branches that *currently* exist: `git ls-remote --heads origin 'claude/auto-*'`. Stale tracking refs can otherwise trigger "backlog cleanup" mode on zero real open branches.
+- **In a forked checkout, always pass `--repo <owner>/<name>` to `gh`.** With both `origin` (your fork) and `upstream`, bare `gh pr view <n>` can resolve against `upstream`. A PR number that happens to exist there will look valid, and you may act on a repo you don't control. If a vulnerable `gh` call runs inside a generator or loop (e.g. building a PR inventory), fix the generator to pass `--repo` (derived from `git remote get-url origin`) so bad entries never enter the inventory, rather than relying on every consumer to catch them.
 - **Don't leave PRs for someone else to merge** unless the task explicitly requires review.
-- **Avoid modifying `context.md` / `progress.md` on branches that other branches also modify.** These conflict constantly. Update them as the very last commit before merging, after rebasing on main.
-- **If a merge fails with complex code conflicts on a stale branch:** close the PR, delete the branch, and redo the work on a fresh branch from main.
-- **Follow-up fixes after a squash merge go on a FRESH branch off main.** Pushing a second commit to an already-squash-merged branch conflicts every time (main holds one squashed commit, your branch holds the originals), and the branch may no longer exist server-side. Instead: `git checkout -b <new> origin/main`, `git checkout <old-branch> -- <only the changed files>`, commit, push, close the stale PR. Verify a push landed with `git ls-remote --heads origin <branch>`, not the local `origin/<branch>` ref.
-- **MERGEABLE does not mean non-redundant.** A feature PR can show MERGEABLE while its entire patch is already on main (another PR that branched off it carried the code in). Before merging a "ready" PR, `git rebase origin/main` in a throwaway checkout: if the commit is dropped as "patch contents already upstream", or `git diff origin/main <tip>` is empty, close it as superseded: `gh pr close <N> --delete-branch --comment "Superseded by ..."`.
-- **Automation that opens PRs must verify they merged.** As the last step of the session that created a PR, run `gh pr view <n> --json state,mergeable` and merge it right then if MERGEABLE with green CI. Don't rely on a later sweep as the merge backstop; ready PRs otherwise sit for days.
-- **A merged PR's scope notes are sanctioned follow-up, not dedup blockers.** When candidate work looks like a duplicate of a recently merged PR, read its body. An explicit "out of scope / follow-up" note makes the candidate pre-vetted follow-up work, and the merged PR often ships helpers the follow-up should reuse. Cite the scope note in the new PR body.
+- **Never modify `context.md` or `progress.md` on a branch that other branches also modify.** If you must, do it as the very last commit, after rebasing on main.
+- **If a merge fails with code conflicts:** close the PR, delete the branch, and redo the work on a fresh branch from main rather than fighting complex conflicts on a stale branch.
+- **MERGEABLE does not mean non-redundant.** A feature PR can show MERGEABLE while its entire patch is already on `main` (e.g. another PR branched off it and carried the code in). Before merging, rebase it in a throwaway checkout: if the commit is dropped ("patch contents already upstream") or `git diff origin/main <tip>` is empty, close it as superseded: `gh pr close <N> --delete-branch --comment "Superseded by ..."`.
+- **Automation that creates PRs must verify they merged.** As the last step of a session, re-check `gh pr view <n> --json state,mergeable` for PRs you created and merge them then if MERGEABLE with green CI. Don't rely on a later sweeper as a merge backstop; verified fixes otherwise sit for days.
+- **A merged PR's "out of scope / follow-up" note is sanctioned work, not a dedup blocker.** Before rejecting candidate work as a duplicate of a merged PR, read that PR's body. Reuse any helpers it shipped, and cite the scope note in the new PR body.
 
 ## Staging Changes in Hook-Executing Repos: Use Worktrees, Not Branch Checkouts
 
-**Never run `git checkout <branch>` in the main checkout of a repo whose working copy is read by live hooks, SessionStart scripts, or a process manager config.** The harness executes from those paths. Switching branches silently reverts all guidance, hooks, and config to whatever the target branch holds, for every concurrent session, with no error or warning.
+**Never run `git checkout <branch>` in the main checkout of a repo whose working copy is read by live hooks, SessionStart scripts, or a process manager config.** The harness executes from those working-copy paths. Switching branches silently reverts guidance, hooks, and config to whatever the target branch holds, for every concurrent session, with no error or warning.
 
 Use a worktree instead:
 
 ```bash
-git -C $HOME/repos/<repo> worktree add /tmp/wt-<repo> -b claude/<task>
+git -C <repo> worktree add /tmp/wt-<repo> -b claude/<task>
 # ... edit, commit, push, open PR from inside /tmp/wt-<repo> ...
-git -C $HOME/repos/<repo> worktree remove /tmp/wt-<repo>
-# Main checkout stays on main; hooks keep running from live state
+git -C <repo> worktree remove /tmp/wt-<repo>
+# The main checkout stays on main throughout; hooks keep running from live state
 ```
 
-**A worktree pushing directly to the default branch** (e.g. an append-only log) must stay detached. Never `checkout -B <default-branch>` inside it; that collides with the primary checkout's branch.
+**A worktree pushing directly to the default branch (e.g. an append-only log) must stay detached.** Never `checkout -B <default-branch>` inside it; that collides with the primary checkout's own branch.
+
+### Merge a worktree branch from the primary checkout
+- `git checkout main` inside a worktree fails with "already used by worktree" because the primary checkout holds it. Commit in the worktree, capture the SHA, `cd` to the primary checkout, then `git merge --ff-only <sha>`.
+- Don't run `git worktree remove` while your cwd is inside that worktree; the shell is left with no working directory.
+- **Never pass an explicit email** (`-c user.email=...`). Use the repo's configured identity, or the push may be rejected (see below).
+
+Sequence: commit in worktree, `COMMIT=$(git rev-parse HEAD)`, `cd` primary, `git merge --ff-only $COMMIT`, push, then `git worktree remove` from the primary checkout.
+
+### Gate teardown on the result actually existing
+A hook can block `git commit` and leave the work staged but uncommitted. If merge/push/`git worktree remove --force` runs on a later line or after `;`, it still runs: `git merge --ff-only` of a branch with no new commit exits 0, and `--force` deletes the worktree holding the only copy.
+
+- Make teardown conditional on the new commit:
+  ```bash
+  [ "$(git rev-parse <branch>)" != "$(git rev-parse <base>)" ] && git merge --ff-only <branch> && git push && git worktree remove ...
+  ```
+- **Never pipe `git push` through `grep` (or anything) in a chain that ends in teardown.** The pipe's exit status is grep's, so a rejected push "succeeds". Gate on the remote actually holding the commit:
+  ```bash
+  git push origin HEAD:main \
+    && [ "$(git ls-remote origin main | cut -f1)" = "$(git rev-parse HEAD)" ] \
+    && git worktree remove --force <wt> && git branch -D <branch>
+  ```
+- Join every step with `&&` (or `set -e`). A conflict resolver whose internal assertion fails does not stop a `;`-chained `git add; git rebase --continue; git push`, which will publish raw conflict markers. Gate `git add` on a positive check: `git diff --check` or `! grep -nE '^(<<<<<<<|=======|>>>>>>>)' <file>`.
+- Recovery if teardown already ran: staged files survive as dangling blobs (`git fsck --unreachable | grep blob`, then `git cat-file -p <sha>`). A committed-but-unpushed commit survives in the shared object store: `git cherry-pick <sha>` onto a fresh worktree from `origin/main` and push again.
 
 ## Remote Checkouts May Hold Commits That Exist Nowhere Else
 
-Before `git pull` or `git reset` in a checkout you don't own (a server, a container, another machine), check whether it is **ahead** of origin:
+Before `git pull`/`git reset` in a checkout you don't own (a server, a container, another machine), check whether it is **ahead** of origin:
 
 ```bash
 git fetch origin <branch>
@@ -156,40 +207,31 @@ git rev-list --count origin/<branch>..HEAD   # non-zero => LOCAL-ONLY commits li
 
 Non-zero means `git reset --hard origin/<branch>` may destroy work permanently. A conflicting `git pull` is a signal to investigate, not a nuisance to force past.
 
-When you find divergence:
-
-1. **Back it up first.** `git branch -f <name>-backup HEAD`, then `git bundle create /tmp/x.bundle <name>-backup` and copy the bundle off the machine. A branch on a single host is not a backup.
-
-2. **Establish whether those commits contain unique content. Do NOT trust commit subjects.**
-
+1. **Back it up before touching anything.** `git branch -f <name>-backup HEAD`, then `git bundle create /tmp/x.bundle <name>-backup` and copy the bundle off the machine. A branch on a single host is not a backup.
+2. **Establish whether the commits contain unique content. Do NOT trust commit subjects.**
    ```bash
    git diff --stat origin/main..<backup-branch>     # net direction of the delta
    comm -13 <(git ls-tree -r --name-only origin/main | sort) \
             <(git ls-tree -r --name-only <backup-branch> | sort)   # files ONLY on that side
    git diff origin/main..<backup-branch> -- src/ | grep -E "^\+[^+]"  # its unique source lines
    ```
+   Then verify each feature the subjects claim **in the upstream tree**: `git grep -n "<feature>" origin/main -- src/`. A checkout can be "N commits ahead" and still be strictly poorer: early work that upstream later reimplemented via squashed or re-authored PRs, so the SHAs never match. A large net-negative diff with zero unique files is the tell.
+3. **Choose on evidence:**
+   - *Superseded fork* (no unique content): `git reset --hard origin/<branch>`. Safe when runtime state is gitignored; check what the code writes (`output/`, `*.log`, caches) and confirm any tracked data file is read-only config, not state.
+   - *Genuinely unique content*: port it onto a branch off `origin/main`, commit under a valid identity, push, and only then reset the remote checkout.
+   - *Need one fix now, reconcile later*: `git fetch origin main && git cherry-pick <sha>` onto that checkout's HEAD. Conflicts are usually files absent from the older HEAD: `git add` the incoming version and `--continue`. This is interim, not an outcome.
 
-   Then verify each claimed feature **in the upstream tree**: `git grep -n "<feature>" origin/main -- src/`. A branch can be several commits "ahead" and still be strictly poorer: early work that upstream later reimplemented via squashed or re-authored PRs, so the SHAs never match. A large net deletion with zero files unique to the remote side is the tell.
-
-3. **Then choose, on evidence:**
-   - *Superseded fork* (no unique content): `git reset --hard origin/<branch>`. Safe when runtime state is gitignored; check what the code actually writes (`output/`, `*.log`, caches) and confirm any tracked data file is read-only config, not state.
-   - *Genuinely unique content*: port it onto a branch off `origin/main`, commit under a valid author identity, push, and only then reset the remote checkout. If the push is rejected for email privacy, see the identity section below; the rejection follows the commits, not the pusher.
-   - *Need one fix now, reconcile later*: cherry-pick onto that checkout's HEAD (`git fetch origin main && git cherry-pick <sha>`). Conflicts are usually files that didn't exist on the older HEAD; `git add` the incoming version and `--continue`. This is interim, not an outcome.
-
-   Verify by running that repo's tests **on that host** afterwards. A big jump in test count is a good sign you recovered real work.
+   Afterwards run that repo's tests **on that host**. A big jump in test count is a good sign you recovered real work.
 4. **Record the outcome in that checkout's own `context.md`** and commit it there. Docs committed upstream are invisible to a checkout that is far behind.
 5. **Surface the divergence as an open item.** Reconciling it is the owner's call.
 
-Restore from a bundle with:
+Restore from a bundle:
 ```bash
 git fetch /path/to/x.bundle <name>-backup:<name>-backup
 ```
 
-## Untracked File Shadowing a Tracked Path: Use a Worktree, Never rm
-
-An untracked file can sit at a path that IS tracked on `origin/main`. `git checkout -b <new> origin/main` then aborts with "untracked working tree files would be overwritten by checkout".
-
-Do NOT `rm` or `mv` the blocker to unblock yourself. If you didn't create it, it may be someone else's only copy of uncommitted notes. Commit through a worktree, which never touches the dirty tree:
+### Untracked file shadowing a tracked path: use a worktree, never rm
+An untracked file at a path that is tracked on `origin/main` makes `git checkout -b <new> origin/main` abort ("untracked working tree files would be overwritten"). **Do not rm or mv the blocker**; it may be someone else's uncommitted notes. Commit through a worktree, which never touches the dirty tree:
 
 ```bash
 git worktree add /tmp/wt -b <branch> origin/main
@@ -199,68 +241,56 @@ git commit && git push -u origin <branch> && gh pr create
 cd <repo> && git worktree remove /tmp/wt --force && git worktree prune
 ```
 
-If `gh pr create` reports "a pull request already exists" or "No commits between main and `<branch>`", an auto-merge bot may have opened and merged it already. Confirm:
-
-```bash
-gh pr view <n> --json state,mergedAt
-git fetch origin && git log --oneline -3 origin/main
-git cat-file -e origin/main:<path> && echo "landed on main"
-git diff HEAD origin/main -- <paths> --stat   # empty == merged content is identical
-```
-
-**If you moved the blocker aside anyway, the `mv` is only half the procedure.** The file is tracked on the branch you moved TO and untracked on the branch you came FROM, so `git checkout <original-branch>` deletes it. Required closing steps:
+If you moved the blocker aside anyway, the mv is only half the procedure: the file is tracked on the branch you moved to and untracked on the branch you came from, so checking back out **deletes** it. Required closing steps:
 1. Record `git status --short` BEFORE you start.
 2. After returning to the original branch, re-check the file exists.
 3. If gone: restore the backup if it differed, else `git show origin/main:<file> > <file>`.
 4. Re-run `git status --short` and confirm it matches step 1 exactly.
 
-Leaving the working tree different from how you found it is a silent side effect nobody asked for.
+## The Shared Checkout May Host Another Live Agent Session
 
-## The Shared Checkout May Host Another Live Session
+A single working tree can be edited by several sessions at once. Two failures to prevent:
 
-A single working tree can be edited by several agent sessions at once. Two failure modes:
+1. **`git checkout -- <file>` can delete another session's uncommitted work.** An `M` in `git status` is one flag for the whole file, not a claim of single authorship. **Before `git checkout --` on any file in a shared tree, run `git diff <file>` and confirm every hunk is yours.** If not, leave the file alone and work in a worktree.
+2. **Another session can commit your uncommitted files under its own message.** Anything untracked or modified in a shared tree is fair game for another process's `git add`. Your later push is then rejected as non-fast-forward against a byte-identical commit.
 
-**1. `git checkout --` deletes another session's uncommitted WIP.** `git status` shows one `M` flag per file, not a claim of single authorship. A file you touched with a one-line change may also hold dozens of lines of another session's uncommitted work; restoring it deletes theirs.
+**When another session may share the checkout, do the whole edit in `git worktree add /tmp/wt-<repo> <trunk>` from the start.** Never leave new files untracked in the shared tree.
 
-> **Before `git checkout --` on any file in a shared tree, run `git diff <file>` and confirm every hunk is yours.** If a hunk is not yours, leave the file alone and work in a worktree.
-
-**2. Another session commits YOUR uncommitted files under its own message.** Anything uncommitted in a shared tree is fair game for another process running `git add`. Your later push is then rejected as non-fast-forward against a commit that is byte-identical to your work.
-
-> **When another session may share the checkout, do the whole edit in `git worktree add /tmp/wt-<repo> <trunk>` from the start.** Never leave new files untracked in the shared tree.
-
-**Detect a concurrent session BEFORE the first edit:**
+Detect a concurrent session BEFORE the first edit:
 ```bash
 git branch --show-current     # an unexpected branch
 git reflog -5                 # checkouts or commits you did not make
 git worktree list             # worktrees you did not create
 git status --short            # record this; your final state must differ only by your files
 ```
-If any of these show another session, branch a worktree off trunk immediately. Reconciling afterwards: if the remote already has your content (`git diff HEAD origin/<branch> -- <paths>` is empty), don't force your duplicate commit; reset to origin and commit only what is genuinely missing.
 
-### A peer's unpushed commit
+If the remote already has your content (`git diff HEAD origin/<branch> -- <paths>` is empty), don't force your duplicate commit: reset to origin and commit only what is genuinely missing.
 
-If an "unpushed work" gate fires on a commit you did not author:
-- **When the peer session is still live, wait.** They may be mid-turn and may still amend.
-- **When the commit is genuinely stranded** (authoring session gone, work exists nowhere else), push it rather than waiting or resetting:
+### Stop-gates that flag dirt or commits that aren't yours
+If you run a Stop hook that blocks on unpushed work, it should key on files **this session wrote** and on commits containing those files, not on every dirty path or every unpushed commit in the repo. If such a gate fires:
+- **On your own file or commit:** push it. That is the failure the gate exists to catch.
+- **On a file you've proven isn't yours** (`git diff <file>` shows zero hunks of yours, and your content is already on the remote): acknowledge exactly that one path with a reason, if your gate supports it. Never wildcard, never acknowledge work you simply forgot to push.
+- **On a peer's commit while the peer is live:** wait. They may still amend.
+- **On a genuinely stranded peer commit** (the authoring session is gone and the work exists nowhere else):
   1. Identify author and branch: `git log --format='%h %an %ad %s' @{u}..HEAD` and `git branch --show-current`.
-  2. Secret-scan the diff. You are publishing content you didn't write or review; a private repo doesn't exempt it.
-  3. Push to the branch it was committed on: `git push origin HEAD:<that-branch>`. Never redirect a peer's commit to `main`.
+  2. Secret-scan the diff. You are publishing content you didn't write; a private repo doesn't exempt it.
+  3. Push to the branch it was committed on: `git push origin HEAD:<that-branch>`. Never redirect a peer's commit to a mainline.
   4. Say so in your final message.
-- Never `git reset` a peer's commit to clear a gate; that destroys work that exists nowhere else.
-- Never acknowledge or suppress a gate for work you simply forgot to push. Prove it isn't yours first (`git diff <file>` shows zero hunks of yours, and your own content is already on the remote).
+
+  Never `git reset` a peer's commit to clear the gate; that destroys work that exists nowhere else.
 
 ## A PR Stuck CONFLICTING Is Invisible to Automation
 
-**`gh pr view N --json mergeable` often returns `UNKNOWN` on the first poll.** GitHub computes mergeability lazily; only a follow-up read (~6s later) returns `MERGEABLE`/`CONFLICTING`. A checker that reads only the first response sees nothing actionable, and PRs can sit blocked for days with no alert. **Anything gating on mergeability must re-poll.**
+**`gh pr view N --json mergeable` returns `UNKNOWN` on the first poll.** GitHub computes mergeability lazily; only a follow-up read (~6s later) returns `MERGEABLE`/`CONFLICTING`. A checker that reads once sees `UNKNOWN`, finds nothing actionable, and moves on, which is how PRs sit blocked for days with zero alerts. **Anything gating on mergeability must re-poll.**
 
 Diagnosis order when a repo "seems behind on commits":
 1. `git status`: a clean tree means this is almost never uncommitted work.
 2. `gh pr list --state open`, then check each PR's mergeability **twice**.
-3. `git merge-tree --write-tree --name-only <default> <branch>` for a non-destructive trial merge.
+3. Trial merge, non-destructively: `git merge-tree --write-tree --name-only <default> <branch>`.
 
-**Do not use the legacy 3-arg `git merge-tree <base> <a> <b>`.** It can exit 0 with no conflict markers where a real merge conflicts. When in doubt, do a real trial merge in an isolated worktree: `git worktree add /tmp/x <branch> --detach && cd /tmp/x && git merge origin/main --no-commit --no-ff`.
+**Do not use the legacy 3-arg `git merge-tree <base> <a> <b>`.** It can exit 0 with no conflict markers when a real merge conflicts. If in doubt, do an actual trial merge in an isolated worktree: `git worktree add /tmp/x <branch> --detach && cd /tmp/x && git merge origin/main --no-commit --no-ff`.
 
-**Merge the default branch INTO the stale branch, never the reverse.** A branch N commits behind, pushed onto the default branch, deletes everything added there since it forked. For append-only files, verify losslessness against both parents; this must print 0:
+**Merge the default branch INTO the stale branch, never the reverse.** A branch N commits behind, pushed onto the default branch, deletes everything added since it forked. Verify losslessness per file before committing a resolution; for append-only files this must print 0 against both parents:
 
 ```bash
 comm -23 <(git show MERGE_HEAD:<file> | sort -u) <(sort -u <file>) | grep -c .
@@ -268,58 +298,38 @@ comm -23 <(git show MERGE_HEAD:<file> | sort -u) <(sort -u <file>) | grep -c .
 
 Duplicate commit subjects with different SHAs on the two sides mean sessions have been cherry-picking around the block; those duplicates usually created the conflict.
 
-**Merging same-file PRs one at a time does not drain a backlog.** Each merge moves the default branch under its siblings and breaks previously mergeable PRs. When N PRs edit the same hotspot file, merge them into one integration branch, resolve once, and land that.
+**Merging same-file PRs one at a time does not drain a backlog.** Each merge moves the default branch under the siblings, turning mergeable PRs into conflicting ones. When N PRs edit the same hotspot file, merge them into a single integration branch, resolve once, and land that.
 
-**Auto-resolve only what is provably safe.** A union resolver should refuse any hunk where both sides share a line rather than dedupe by guess, and must never union a YAML frontmatter hunk (it produces duplicate keys).
+**Auto-resolve only what is provably safe.** A union resolver should refuse any hunk where both sides share a line rather than deduplicating by guess, and must never union a YAML frontmatter hunk (duplicate keys).
 
-**For a conflicting automated PR with hand-written code, resolve rather than close.** Resolve, re-run typecheck/tests/build, push to the PR branch, let CI re-run, then merge. Closing and letting the generator recreate is right only for machine-generated PRs with nothing hand-written to lose (e.g. dependency lockfile bumps).
+**Rebasing an append-only log conflict needs chronological reinsertion.** The two blocks are usually independent dated entries, not competing edits. Appending the incoming block at the conflict site puts it out of order when the branch is older than main's newer entries. Read each block's date/run header, move it to where it belongs chronologically (possibly well outside the conflict markers, e.g. right before an entry that references it), then verify the file's date headers are monotonic.
 
-### Rebasing an append-only log: reinsert chronologically
+**A failing CI check is not automatically a merge blocker.** When `mergeStateStatus` is `UNSTABLE`, check which files the failing job touches against the PR's file list. If the failure reproduces identically on the base branch with no PR changes (`gh run view --log-failed`, then run the same command on a fresh checkout of main), it predates the PR and should not veto an otherwise-eligible merge.
 
-When the only conflict is inside an append-only narrative log, the two blocks are usually independent entries from different times. Appending the incoming block at the conflict site often puts it out of order, because a long-open branch's entries can be older than entries main gained since. Read each block's own date or run header, find where it belongs chronologically (possibly well outside the conflict region, e.g. just before the first later entry that references it), and move it there. Verify the file's date headers are monotonic afterwards.
+**For a PR on an automation branch with real code, resolve and recover the work** rather than closing it: resolve the conflict, re-run typecheck/tests/build, push, let CI go green, merge. Closing and letting the bot recreate is right only for generated changes like dependency lockfile bumps.
 
-### UNSTABLE status from a failing check is not automatically a blocker
-
-When `mergeStateStatus` is UNSTABLE, run `gh run view --log-failed` and compare the failing files against the PR's file list. If the failure reproduces identically on a fresh checkout of the base branch, it is pre-existing and should not veto an otherwise eligible merge. Your other merge criteria (verification passed, MERGEABLE, no sensitive paths) still govern.
-
-### A PR whose head branch was deleted while OPEN stays UNKNOWN forever
-
-Symptoms: open PR with green checks and `mergeStateStatus: UNKNOWN` for hours; `gh pr merge` fails "Head branch is out of date"; update-branch fails "head ref does not exist". Check `git ls-remote origin refs/heads/<branch>`; if empty, the branch is gone and no "up to date with base" rule can ever pass. The head commit survives at `refs/pull/<n>/head`:
+### A PR whose head branch was deleted while OPEN stays `UNKNOWN` forever
+Symptoms: PR open with green checks, `mergeStateStatus: UNKNOWN`; `gh pr merge` fails "Head branch is out of date"; `update-branch` fails "head ref does not exist"; `git ls-remote origin refs/heads/<branch>` is empty. Waiting won't fix it. The head commit survives at `refs/pull/<n>/head`; recreate the branch and merge:
 
 ```bash
-git ls-remote origin refs/pull/<n>/head               # get <head-sha>
+git ls-remote origin refs/pull/<n>/head            # get <head-sha>
 git push origin <head-sha>:refs/heads/<branch-name>
 gh api repos/<owner>/<repo>/pulls/<n>/update-branch -X PUT
 gh pr merge <n> --squash --delete-branch
 ```
 
-## Landing a Worktree Branch Safely
+## Hook Diff Ranges After Merges and Rebases
 
-**Merge from the primary checkout.** `git checkout main` inside a worktree fails ("already used by worktree") because the primary holds it, and running `git worktree remove` from inside the worktree leaves your shell with no working directory. Sequence: commit in the worktree, `COMMIT=$(git rev-parse HEAD)`, `cd` to the primary checkout, `git merge --ff-only $COMMIT`, push, then `git worktree remove` from the primary.
+Pre-commit and pre-push scanners can compute the wrong range, producing floods of false positives on content already on main. Don't respond with `--no-verify`.
 
-**Gate teardown on the commit existing, not on the next line running.** A hook can block `git commit` and leave work staged but uncommitted. If merge/push/`git worktree remove --force` follows on the same line, it still runs: `git merge --ff-only` of a branch with no new commit is a no-op that exits 0, and `--force` deletes the worktree holding the only copy. Make teardown conditional:
+- **Pre-commit on a merge commit:** `git diff --cached` diffs against the pre-merge HEAD, so all of main's historical content gets re-flagged. The hook fix: when `MERGE_HEAD` exists, diff against `$(git merge-base HEAD MERGE_HEAD)`. Until it's fixed everywhere, avoid merging main into a very stale branch locally; commit new content onto a current branch instead.
+- **Pre-push after a rebase:** the hook scans `$REMOTE_SHA..$LOCAL_SHA`, where `$REMOTE_SHA` is the stale pre-rebase tip, no longer an ancestor. Re-scan the correct range yourself first (`git diff origin/main..HEAD | grep '^+' | grep -v '^+++'` piped to your scanner) to isolate genuinely new hits before concluding the push is blocked. If hits remain only in pre-existing content, leave it unpushed and fix the hook rather than bypassing it.
+- **Hooks installed per-repo are copies.** Editing the source changes nothing in existing clones (or in clones made from a `init.templateDir`). After any hook edit, reinstall across all local repos (private ones included) and verify by grepping the INSTALLED copies for a marker from the new code.
 
-```bash
-[ "$(git rev-parse <branch>)" != "$(git rev-parse <base>)" ] && git merge --ff-only <branch> && git push && git worktree remove ...
-```
+## Discrimination Checks: `git stash push` a Dir, Never `git checkout` It
 
-or run it as a separate call after reading the commit output. Recovery if it already happened: staged files survive as dangling blobs; `git fsck --unreachable | grep blob`, then `git cat-file -p <sha>`.
+To prove a regression test discriminates, you revert the fix and expect failures. Reverting with `git checkout -- <dir>` destroys an uncommitted fix with no reflog to recover from. Use the stash, which is safe whether or not the fix is committed:
 
-**Chain every step with `&&` (or `set -e`), never `;`.** A conflict resolver whose own internal check fails leaves the file untouched, but a `;`-chained `git add && git rebase --continue && git push` still runs and publishes raw conflict markers. Gate `git add` on an explicit positive check, such as `git diff --check` or `! grep -nE '^(<<<<<<<|=======|>>>>>>>)' <file>`, not just the resolver's exit code.
-
-## Commit Identity and Email Privacy
-
-- **Never pass an explicit personal email** (`-c user.email=...`). If the account has email privacy enabled, the push is rejected with `GH007: Your push would publish a private email address`. The failure happens at PUSH time, not commit time, so a session that only checks the commit succeeded reports work that never landed. Verify the operation that publishes, not the local step before it.
-- Commit as `<username>@users.noreply.github.com`. Check `git log -3 --format=%ae` in an unfamiliar repo to see which identity its history uses.
-- Recover an already-made commit: `git -c user.email=<username>@users.noreply.github.com commit --amend --no-edit --reset-author`, then re-push.
-- The check covers the **committer** of every replayed commit, not just the author, so pushing from another machine doesn't help.
-- The global `~/.gitconfig` itself can drift off the noreply address. If the ambient identity is wrong, set `GIT_AUTHOR_EMAIL`/`GIT_COMMITTER_EMAIL` for the commit (or amend with `--author='<name> <noreply-email>'`). Fixing the global config is the owner's call.
-
-## Discrimination Checks: `git stash push` a Directory, Never `git checkout` It
-
-To prove a regression test discriminates, you revert the fix, re-run the suite, and expect failures. Reverting with `git checkout -- <dir>` DESTROYS an uncommitted fix with no reflog to recover from. Use `git stash push -- <dir>` instead; `git stash pop` restores it exactly.
-
-For a partially committed branch:
 ```bash
 git stash push -- src/            # save uncommitted part
 git checkout <base-sha> -- src/   # revert the committed part
@@ -328,29 +338,36 @@ git checkout HEAD -- src/         # restore committed part
 git stash pop                     # restore uncommitted part
 ```
 
-Confirm every new assertion FAILS against the pre-fix code; a test that passes against both versions proves nothing.
+## GitHub's Email-Privacy Push Block
 
-## Scanner Hooks Can Compute the Wrong Diff Range
+With email privacy on, a commit authored (or committed) with a real address is rejected at **push** time: `GH007: Your push would publish a private email address` or `push declined due to email privacy restrictions`. A session that only checks the commit succeeded will report work that never landed.
 
-Sensitive-content hooks can flag main's already-approved content as new:
-- **pre-commit on a merge commit:** `git diff --cached` diffs against the pre-merge HEAD, so finishing `git merge origin/main` on a stale branch re-flags everything main gained. Hook fix: when `MERGE_HEAD` exists, diff against `$(git merge-base HEAD MERGE_HEAD)`.
-- **pre-push after a rebase:** the hook scans `$REMOTE_SHA..$LOCAL_SHA`, where the remote SHA is the stale pre-rebase tip, no longer an ancestor of HEAD, so the range spans all of main's landed commits.
+- Commit as `<username>@users.noreply.github.com`. Check `git log -3 --format=%ae` in an unfamiliar repo to see which identity its history uses.
+- Fix an existing commit: `git -c user.email=<username>@users.noreply.github.com commit --amend --no-edit --reset-author`.
+- GitHub checks the **committer** email of every pushed commit, not just the author. Replayed or cherry-picked commits carry the bad committer with them, so pushing from elsewhere doesn't help; rewrite them.
+- If the global `~/.gitconfig` itself has drifted off the noreply address, "use the configured identity" is the bug. Set `GIT_AUTHOR_EMAIL`/`GIT_COMMITTER_EMAIL` for the commit, or amend with `--author='<name> <noreply-email>'`. Fixing the global config is the owner's call.
 
-Before concluding a push is blocked on new content, re-scan the correct range yourself (`git diff origin/main..HEAD | grep '^+' | grep -v '^+++'` piped to your scanner). Even when every hit is a false positive, **do not use `--no-verify`**. Commit only the new content onto a fresh branch off current main instead of merging or rebasing the stale branch, or fix the hook. Hooks installed via `init.templateDir` are copies in each `.git/hooks`; after fixing the source, reinstall across all clones and grep the INSTALLED copies for a marker from the new code.
+## Long-Lived and Run-Numbered Branches
 
-## Branch Name Collisions and Stale Local Refs
+**Check for name collisions before creating a run-numbered branch.** A long-lived consolidation branch is named after the run that created it; a squash-merged branch's name can be silently reused. Check both:
+1. `git branch -a | grep <stem>-<N>` for a local ref.
+2. `gh pr list --repo <owner>/<repo> --head <stem>-<N> --state all` for a squash-merged branch whose ref was deleted.
 
-**Before creating a run-numbered or reused branch name, check both axes:**
-1. `git branch -a | grep <name>`: catches a local ref.
-2. `gh pr list --repo <owner>/<repo> --head <name> --state all`: catches a squash-merged branch whose ref was deleted.
+`git merge-base --is-ancestor` returns false for squash-merged branches, so it can't distinguish "merged" from "diverged". On a collision, append a suffix (`<stem>-<N>-2`) rather than deleting refs or investigating history under time pressure.
 
-`git merge-base --is-ancestor` cannot distinguish "squash-merged" from "diverged", so it is not a reliable guard. If a collision is found, append a suffix (`<name>-2`) rather than investigating or deleting refs under time pressure.
-
-**Rescuing an existing branch with `git worktree add <path> <branch>` (bare name) uses the LOCAL ref**, which may be far behind `origin/<branch>` if all recent work was pushed from worktrees. You then see phantom conflicts that were already resolved upstream, and your resolution push gets rejected as non-fast-forward. Check first:
+**Before `git worktree add <path> <existing-branch>` by bare name, sync the local ref with origin.** The bare name resolves to the local ref, which may be weeks behind if all work since happened in worktrees pushing straight to origin. Working from it shows phantom conflicts already resolved upstream and ends in a rejected push.
 
 ```bash
-git rev-parse <branch> origin/<branch>
-git branch -f <branch> origin/<branch>   # if they differ; safe only when the ref is not checked out anywhere
+git rev-parse <branch> origin/<branch>        # differ?
+git branch -f <branch> origin/<branch>        # safe: this ref is never checked out in the main checkout
+git worktree add /tmp/wt <branch>
 ```
 
-Then create the worktree.
+## Takeaways
+
+- Stage explicit paths, check `git status` before staging, never `--no-verify` on a public repo.
+- Every file you write gets committed and pushed; verify the push, not the commit.
+- Use worktrees, not branch switches, in any checkout that hooks or other sessions depend on.
+- Gate teardown on the remote actually holding the commit, and chain with `&&`.
+- Back up and inspect diverged remote checkouts before resetting; judge by content, not subjects.
+- Re-poll mergeability, use `merge-tree --write-tree`, and pass `--repo` to `gh` in forks.

@@ -5,27 +5,27 @@ Use this checklist when you create a new repo or write a new CLAUDE.md, so cross
 
 ## Step 0: Create the Remote Before the First Commit
 
-Create the GitHub remote before the first commit, not after it: run `gh repo create <name> --private` (skip `--source`/`--push`), then `git remote add origin <url>`, then commit. If a pre-commit hook scans for sensitive identifiers based on repo visibility, a repo with no remote has unknown visibility. The fail-safe default is to scan unknown repos as public, so the first commit of a repo you meant to keep private gets blocked over infra paths or hostnames that a known-private repo would pass.
+Create the GitHub remote before the first commit: `gh repo create <name> --private` (without `--source` or `--push`), then `git remote add origin <url>`, then commit. If you use a pre-commit hook that scans for sensitive identifiers, it probably treats a repo with no remote as unknown visibility and scans it as public, which is the fail-safe default. That means the first commit of a repo meant to be private gets blocked over infra paths or hostnames that a known-private repo would pass.
 
-Commit-message scans can also run on private repos. If a tool auto-generates commit messages that contain a hostname (for example, a screenshot or deploy script), use `--no-verify` with a one-line comment explaining why. Don't rewrite the message.
+Commit-message scans usually still run on private repos. If a tool auto-generates commit messages that contain a hostname (a screenshot or deploy script, for example), use `--no-verify` for that call and add a one-line comment saying why. Don't rewrite the message.
 
-## Pre-Write: Cross-Reference Your Shared Guidance
+## Pre-Write: Pull in Cross-Cutting Rules
 
-Before you write the CLAUDE.md, check what the repo outputs and which patterns it uses, then pull in the shared rules that apply:
+Before you write the CLAUDE.md, list where the repo sends its output and which patterns it uses. Then write the matching rules directly into the file:
 
-| If the repo... | Incorporate rules for... |
+| If the repo... | Put this in the CLAUDE.md |
 |---|---|
-| Outputs to Google Docs | Doc formatting (no raw markdown syntax in the output; use native headings and lists) |
-| Posts to a chat platform | Message length limits, formatting, and which channel gets which kind of post |
-| Auto-posts to a blog or CMS | Draft vs publish defaults, dedupe, and content review before posting |
-| Writes in the owner's voice | The owner's style and voice rules |
-| Has a deploy target | Deploy procedure, post-deploy verification, and rollback |
-| Uses auth/OAuth | Callback URLs and base-path handling when served under a subpath |
-| Is a userscript | Metadata block, `@match` scope, and update URL conventions |
-| Drives a browser | How pages are read and what the agent may click or submit |
-| Has tests | Test commands, what must pass before commit, and how to stub external services |
+| Outputs to Google Docs | Formatting rules for that target, including no raw markdown syntax in output |
+| Posts to a chat or notification channel | Message format and length limits, and where the webhook or token comes from (env, never committed) |
+| Auto-posts to a blog or CMS | Draft vs publish behaviour and formatting rules for that platform |
+| Writes in the owner's voice | The voice and style rules, stated concretely |
+| Has a deploy target | Deploy command, target branch, and post-deploy verification step |
+| Uses auth or OAuth | Callback URLs and base-path handling |
+| Is a userscript (e.g. Tampermonkey) | Metadata block, match patterns, and version-bump rules |
+| Drives a browser agent | How pages are read and what the agent may not do |
+| Has tests | Test command and what has to pass before a commit |
 
-Write the applicable rules directly into the CLAUDE.md. Don't assume the agent will look up guidance files at runtime: CLAUDE.md loads automatically, and guidance files don't.
+Put the rules themselves into the CLAUDE.md. Don't count on the agent finding a separate guidance file while it works. CLAUDE.md loads automatically and other guidance files don't.
 
 ## CLAUDE.md Structure
 
@@ -39,7 +39,7 @@ Every CLAUDE.md should include:
 
 ## .gitignore Requirements
 
-Every new repo must have a `.gitignore`. At minimum, it should exclude:
+Every new repo must have a `.gitignore`. At minimum it should exclude:
 
 ```
 .env*
@@ -50,60 +50,60 @@ Every new repo must have a `.gitignore`. At minimum, it should exclude:
 node_modules/
 ```
 
-Add patterns specific to the repo on top of these (for example `*.db`, `*.sqlite`, build outputs, log dirs). A missing or incomplete `.gitignore` is one of the most common findings in public-repo security audits, and it is easy to prevent when you create the repo.
+Add patterns for this repo on top of those (e.g. `*.db`, `*.sqlite`, build outputs, log dirs). Security audits of public repos regularly find some repos with no `.gitignore` at all and others with incomplete patterns. Both problems are easy to prevent when you create the repo.
 
 ## Post-Write: Verify
 
-- [ ] `.gitignore` exists and includes `.env*` plus private key patterns (`*.pem`, `*.key`, `*.p12`, `*.pfx`)
-- [ ] Output format rules contain no raw markdown syntax if the output goes to Google Docs
+- [ ] `.gitignore` exists and includes `.env*` + private key patterns (`*.pem`, `*.key`, `*.p12`, `*.pfx`)
+- [ ] No raw markdown syntax in output format rules if output targets Google Docs
 - [ ] No secrets, credentials, or private infrastructure details
-- [ ] Commands section matches the `package.json` scripts
-- [ ] Output format rules are testable (could you check compliance by reading the output?)
-- [ ] Cross-cutting rules are written into the CLAUDE.md, not just referenced
+- [ ] Commands section matches `package.json` scripts
+- [ ] If `package.json` has a `lint` script, run it and confirm it exits 0. ESLint 9+ fails outright when `eslint.config.js` is missing; it does not skip. So a repo can have a `lint` script and lint devDeps and still fail `npm run lint` every time until someone runs it.
+- [ ] Output format rules are testable: you can check compliance by reading the output
+- [ ] Cross-cutting rules are written into the file, not just referenced
 
-## Register the Repo With Automation
+## Registering with Automation
 
 After you create the repo:
-1. If any autonomous scan or agent pipeline should cover the repo, add it to that pipeline's repo list.
-2. Make sure `context.md` and `progress.md` exist (start from your templates).
+1. If automated agents scan your repos (learning or auto-dev pipelines), add this repo to the `repos` list in their config.
+2. Make sure `context.md` and `progress.md` exist (create them from your templates).
 
 ## Public-Readiness Is Two Questions: Safe to Be Public, and Usable by a Stranger
 
-Before you call a repo shareable, audit its dependency closure, not just its secrets. A repo can have no secrets, full tests, and green CI, and still work for nobody but its author because part of its runtime lives in a private repo or on a private host. A typical failure: a fresh clone installs and then does nothing, because the app needs a server that exists only in a private repo and the README never mentions the config that selects it.
+Before you call a repo shareable, audit what it depends on at runtime, not just whether it contains secrets. A repo can have no secrets, full tests and green CI and still only work for its author, because part of its runtime lives in a private repo or on a private host. A common failure: a fresh clone installs and then does nothing, because it needs a server that exists only in a private repo and the README never mentions the config setting that points to it. Another: a snippet in the README uses a schema the code rejects, so the documented path has never worked.
 
 Checklist when asked "is this ready to share":
-1. **Dependency closure:** what does a fresh clone talk to at runtime? Is each piece implemented in this repo? Often a half-built local or offline path already exists "for testing", and making it the default is less work than extracting the private component.
-2. **Docs vs code:** follow the README literally. Does every config value the code reads show up in the setup steps? Check snippets against a known-working live example, not memory.
-3. **LICENSE:** a public repo with no license means all rights reserved, and that makes every other fix moot.
-4. **Secrets:** check both the tree AND the history.
-5. **Fork CI:** publish/deploy steps should skip with a warning when ALL of their secrets are absent, but still error when only SOME are set.
+1. **Runtime dependencies:** what does a fresh clone connect to at runtime? Is the code for each of those in this repo? Often a half-built local or offline path already exists "for testing". Making it the default is usually less work than pulling the private component out.
+2. **Docs vs code:** follow the README word for word. Does setup cover every config value the code reads? Check snippets against a live example you know works, not against memory.
+3. **LICENSE:** a public repo with no license is all rights reserved, so nobody can legally use it whatever else you fix.
+4. **Secrets** in the working tree AND in git history.
+5. **Fork CI:** publish and deploy steps should skip with a warning when ALL their secrets are missing, and still fail when only SOME are set.
 6. **Distribution:** unsigned binaries get quarantined on every machine except the one that built them.
-7. **Internal docs:** if you untrack `context.md`/`progress.md`, add a tracked, public-safe CLAUDE.md. Otherwise you remove the repo's only orientation doc.
+7. **Internal docs:** stop tracking `context.md` and `progress.md`, but add a tracked CLAUDE.md that is safe to publish. Otherwise the repo loses its only orientation doc.
 
-Test the unconfigured default path with HOME and env isolated. If you don't, the owner's dotfiles supply the private config and the test passes for the wrong reason.
+Test the default path with nothing configured, with HOME and env isolated. If you don't, the owner's dotfiles provide the private config and the test passes for the wrong reason.
 
 ## Cross-Repo Sweeps: Dedupe by Git Remote, Not Directory Name
 
-Two local directories can be checkouts of the same GitHub repo. A sweep (CLAUDE.md compliance audit, dependency pass, doc sync) that iterates over directory names will target that repo twice and open two PRs against it. Dedupe the work list by `git remote get-url origin` before you fan out.
+Sweeps across repos (CLAUDE.md compliance audits, dependency passes, doc syncs) that loop over local directory names can hit one GitHub repo twice. Two local checkouts under different directory names can point to the same remote. The sweep then opens two PRs against one repo, which breaks one-PR-per-repo.
 
-- Pass `--repo <owner>/<name>` to `gh pr create`, using the remote's owner and name. By default `gh` infers the repo from the current directory, and a local directory name that differs from the remote will target the wrong repo or one that doesn't exist.
-- Fix the source list itself. A rule that relies on every future session remembering to dedupe by hand will fail again. Remove duplicate entries from whatever repo list a pipeline reads, so there is nothing left to dedupe when it fans out.
-- Local checkouts are often behind their remotes, and an earlier audit's changes may already be merged upstream. Run `git fetch origin` and read the file from the remote default branch (`git show origin/<default>:CLAUDE.md`) before you decide anything is missing. Branch audit worktrees from `origin/<default>`, not from local HEAD.
+- Dedupe the work list by `git remote get-url origin` before you fan out, not by directory name.
+- Pass `--repo <owner>/<name>` from the remote to `gh pr create`. By default `gh` works out the repo from the current directory, and a checkout whose directory name differs from the repo name can end up pointing at a repo that doesn't exist.
+- Fix the source too: remove the duplicate entry from every config `repos` list a pipeline reads. A rule that depends on each future session remembering to dedupe by hand will eventually be missed, and the same duplicate PRs come back.
 
-## Cross-Repo Sweeps: Resolve Default Branches via gh, Verify Squash Merges by Content
+Local checkouts are often behind their remotes, and an earlier audit's changes may already be merged upstream while the file on disk still looks unpatched. Auditing the file on disk produces false gaps. Always run `git fetch origin` and read the file from the remote default branch (`git show origin/<default>:CLAUDE.md`) before you decide something is missing. Branch audit worktrees from `origin/<default>`, not from local HEAD.
 
-1. **Default branches aren't always `main`, and `origin/HEAD` is often unset.** Some repos default to `master`. In many clones, `git symbolic-ref --short refs/remotes/origin/HEAD` returns nothing, and falling back to `main` gives `fatal: malformed object name origin/main` and silently misreports branches as unmerged. Resolve the default for each repo before you branch from it or read from it:
+## Cross-Repo Sweeps: Resolve the Default Branch per Repo, and Verify Squash Merges by Content
 
+1. **Not every default branch is `main`, and `origin/HEAD` is often unset in local clones.** `git symbolic-ref --short refs/remotes/origin/HEAD` can return nothing. If you then fall back to `main`, repos that use `master` give `fatal: malformed object name origin/main`, and their branches get reported as unmerged by mistake. Look up each repo's default branch before you branch from it or read files off it:
    ```bash
    gh repo view <owner>/<repo> --json defaultBranchRef -q .defaultBranchRef.name
    ```
 
-2. **Squash-merged branches never show up as merged by ancestry.** `git branch --merged origin/<default>` reports them as NOT merged even after the PR merges, because the branch tip is never an ancestor of a squash commit. Compare content to check that the change landed:
-
+2. **Squash-merged branches never show up as merged by ancestry.** `git branch --merged origin/<default>` reports them as NOT merged even after the PR is merged, because the branch tip is never an ancestor of the squash commit. Compare file contents instead to check the change landed:
    ```bash
    git diff --quiet <branch>:CLAUDE.md origin/<default>:CLAUDE.md
    ```
+   Then delete the branch with `git branch -D`. `git branch -d` alone refuses, which leaves stale local branches in every repo the sweep touched.
 
-   Then clean up with `git branch -D`. Using `git branch -d` alone leaves stale local branches in every repo the sweep touched.
-
-3. **Auto-merge bots can race your PR creation.** If a bot opens and merges PRs from pushed `claude/*` branches within seconds, your own `gh pr create` fails with "No commits between <default> and <branch>", and no human ever reviews the change. Know whether your branches are auto-merged before you report a sweep's output as "PRs for review".
+If an auto-merger watches pushed agent branches, it may open and merge a PR seconds after the push. Your own `gh pr create` then fails with "No commits between <default> and <branch>". Treat that as possibly already merged: check the PR list and diff the file contents before you call it an error. Also, no human reviews those PRs before they merge, so don't describe the output as "PRs for review".
