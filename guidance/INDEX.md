@@ -5,7 +5,7 @@
 Load on-demand based on the current task:
 - `guidance/change-detection.md` -- building or debugging anything that decides "did this change?": screen/file/page watchers, cache invalidation, sync, dedup, polling collectors
 - `guidance/code-review.md` -- self-review checklist before committing
-- `guidance/concurrent-sessions.md` -- several sessions share one checkout; worktrees, resource locks, claim guards, "it keeps reverting"
+- `guidance/concurrent-sessions.md` -- several sessions share one checkout; worktrees, resource locks, claim-guard, "it keeps reverting"
 - `guidance/context-progress.md` -- context.md and progress.md specs
 - `guidance/debugging.md` -- diagnosing issues, log analysis
 - `guidance/deep-research.md` -- research depth and methodology before producing guides or recommendations
