@@ -5,45 +5,40 @@ Track what you start. Clean up what you leave behind.
 
 ## Track What You Start
 
-If you start a long-running process (`npm run dev`, a background build, a watch command, a test runner in watch mode), you own it for the rest of your session.
+If you spawn a long-running process (`npm run dev`, a background build, a watch command, a test runner in watch mode), you own it for the duration of your session.
 
-- **Record the PID or process name** when you start it. You need it to stop the process later.
-- **Stop it before the session ends**, or record it in `context.md` so the next session knows it is running.
-- **Don't assume your process manager will manage it.** A process manager such as PM2 manages only the processes in its config (`ecosystem.config.cjs` or equivalent). Anything you start with `node`, `npm run dev`, or `&` is orphaned when your session ends.
-- **Put long work, or work that must outlive the turn, under a supervisor, not a raw background task.** A background child of the session usually shares the session's process group or cgroup and dies with it, even under `setsid nohup`, and then nothing reports on it. The supervisor should:
-  - run the job outside the session;
-  - mark it done only when a completion check passes;
-  - restart it after a crash only if a rerun is safe;
-  - report every outcome.
-- **Never wait on work with a `pgrep -f` loop.** The pattern matches the waiting shell's own command line, so the loop never ends.
+- **Record the PID or process name** when you start something. You'll need it to stop it later.
+- **Stop it before session end** or document it in `context.md` so the next session knows it's running.
+- **Don't assume your process manager will manage it.** Only processes declared in `ecosystem.config.cjs` (or equivalent) are managed. Anything you start with `node`, `npm run dev`, or `&` is orphaned when your session ends.
+- **Work that is long or must outlive the turn goes under a supervisor, not a raw background task.** A background child of the session (even `setsid nohup`) usually shares the session's process group or cgroup and dies with it, and then nothing reports on it. The supervisor should run the job outside the session, mark it done only when a completion check passes, resume it after a crash only if a re-run is safe, and report every outcome. Never wait on work with a `pgrep -f` loop: the pattern matches the waiter's own command line, so the loop never ends.
 
 ```bash
-# Start a dev server and record its PID
+# Start a dev server, note the PID
 npm run dev &
 DEV_PID=$!
 echo "Dev server running on PID $DEV_PID"
 
-# Later, stop it
+# Later, clean up
 kill $DEV_PID
 ```
 
 ## Atomic State Writes
 
-When you update `context.md` or `progress.md`, make the update a separate step. Don't leave it as the last step in a chain that might not finish.
+When updating `context.md` or `progress.md`, treat the update as its own operation. Don't leave it as the last step in a chain that might not complete.
 
-- **Update context files early and often**, not only at the end of the session.
-- **Commit the context update in the same commit as the work it describes.**
-- **Update `context.md` before a risky step** (a build, a deploy, a large refactor). If that step crashes, the state is already recorded.
+- **Update context files early and often**, not just at session end
+- **Commit the context update with the work it describes**, in the same commit
+- If you're about to do something risky (a build, a deploy, a large refactor), update `context.md` *before* the risky step so the state is captured if it crashes
 
 ## Temp File Cleanup
 
-- Don't leave temp files in `/tmp`, in project directories, or anywhere else.
-- Delete scratch files from debugging (`test.js`, `debug.log`, `temp.json`) before you commit.
-- If a process creates temp files (output from a detached job, build artifacts), delete them or record where they are.
+- Don't leave temp files in `/tmp`, project directories, or anywhere else
+- If you create scratch files during debugging (`test.js`, `debug.log`, `temp.json`), delete them before committing
+- If a process creates temp files (detached job output, build artifacts), clean them up or document their location
 
 ## Port and Process Conflicts
 
-Before you start any server or service:
+Before starting any server or service:
 
 ```bash
 # Is the port already in use?
@@ -54,21 +49,19 @@ ps aux | grep <process-name>
 pm2 list
 ```
 
-Don't start a service on a port that is already in use. Stop the existing process if it is yours, or use a different port. If the process belongs to another session, coordinate with that session. Don't kill it.
+Don't blindly start a service on a port that's occupied. Either stop the existing process (if it's yours) or use a different port. If the existing process belongs to another session, coordinate instead of killing it.
 
 ### PM2 Restart EADDRINUSE Crash Loop
 
-When PM2 restarts a process, the old Node instance may not release its port before the new one starts. The new one fails with `EADDRINUSE`, crashes, PM2 restarts it, and the cycle repeats.
-
-**Diagnosis:** `pm2 show <process>` shows a fast-rising restart count, and the logs contain `EADDRINUSE`.
+When PM2 restarts a process, the old Node instance may not release its port before the new one starts. The result is `EADDRINUSE`, then a crash, then a PM2 restart, over and over.
 
 **Three-layer fix:**
 
-1. **Set `kill_timeout` and `listen_timeout` in the ecosystem config:**
+1. **`kill_timeout` and `listen_timeout` in ecosystem.config:**
    ```js
    { kill_timeout: 3000, listen_timeout: 3000 }
    ```
-2. **Add a graceful shutdown handler to the server code.** Handle both SIGINT and SIGTERM, close DB connections inside the `server.close()` callback, add a forced exit as a fallback, and register global error handlers:
+2. **Graceful shutdown handler in server code.** Handle both SIGINT and SIGTERM, close DB connections inside the `server.close()` callback, add a force-exit fallback, and register global error handlers:
    ```js
    function shutdown() {
      server.close(() => {
@@ -84,11 +77,11 @@ When PM2 restarts a process, the old Node instance may not release its port befo
    process.on('unhandledRejection', (reason) => console.error('Unhandled Rejection:', reason));
    process.on('uncaughtException', (err) => { console.error('Uncaught Exception:', err); setTimeout(() => process.exit(1), 100); });
    ```
-   - SIGINT handles Ctrl-C in development; SIGTERM handles a PM2 restart. You need both.
-   - Close the DB (and any other resource) inside the `server.close()` callback, not after it. This flushes the SQLite WAL and releases connections before the process exits, which prevents `SQLITE_BUSY` or "database is locked" on the next start.
-   - The forced exit stops PM2 from hanging on keep-alive connections that never close.
-   - The `unhandledRejection` and `uncaughtException` handlers log the error before exiting. Without them, PM2 sees a crash with no diagnostic output.
-3. **Use a `start.sh` wrapper for a Next.js standalone build.** With `next start` as the PM2 script, PM2 loses track of the real process. A wrapper that `exec`s node lets PM2 signal the actual node process:
+   - SIGINT handles Ctrl-C in dev, SIGTERM handles a PM2 restart. You need both.
+   - Close the DB (and any other resource) inside the `server.close()` callback, not after it. That way the SQLite WAL is flushed and connections are released before the process exits, which prevents SQLITE_BUSY or "database is locked" on the next start.
+   - The force-exit stops PM2 from hanging on keep-alive connections that never drain.
+   - `unhandledRejection`/`uncaughtException` log before exiting. Without them, PM2 sees a silent crash with no diagnostic output.
+3. **Use a `start.sh` wrapper for Next.js standalone.** With `next start` as the PM2 script, PM2 loses track of the process. A wrapper lets PM2 signal the actual node process:
    ```bash
    #!/bin/bash
    set -e
@@ -101,9 +94,11 @@ When PM2 restarts a process, the old Node instance may not release its port befo
    fi
    exec node "$(dirname "$0")/.next/standalone/server.js"
    ```
-   - The build script must run `mkdir -p .next/standalone/.next` before `rm -rf .next/standalone/.next/static`. On a fresh clone the directory doesn't exist, and `cp` fails silently. Use this form: `next build && mkdir -p .next/standalone/.next && rm -rf .next/standalone/.next/static && cp -r .next/static .next/standalone/.next/static`
+   - The build script must run `mkdir -p .next/standalone/.next` before `rm -rf .next/standalone/.next/static`. On a fresh clone the directory doesn't exist, and `cp` fails silently. Correct form: `next build && mkdir -p .next/standalone/.next && rm -rf .next/standalone/.next/static && cp -r .next/static .next/standalone/.next/static`
 
-**Extra safeguard: clear the port in `start.sh` before launch.** `kill_timeout` alone is not always enough, for example when a previous process crashed without releasing its socket. Add a `kill_port()` function to the top of `start.sh` that clears the port before the server starts:
+**Diagnosis:** this is the pattern when `pm2 show <process>` shows a fast-rising restart count and the logs show `EADDRINUSE`.
+
+**Belt-and-suspenders: clear the port in start.sh.** Sometimes `kill_timeout` alone isn't enough (for example, a previous process crashed without releasing the socket). In that case, add a `kill_port()` function at the top of `start.sh` that clears the port before launching:
 
 ```bash
 kill_port() {
@@ -124,9 +119,9 @@ for i in {1..5}; do
 done
 ```
 
-Send SIGTERM first so the process can shut down cleanly. Escalate to SIGKILL only after several retries. Use `fuser` when it is available (it comes with psmisc on Linux) and fall back to `lsof` (macOS, minimal Linux). This adds to `kill_timeout` in the ecosystem config; it does not replace it.
+Start with SIGTERM (graceful) and escalate to SIGKILL only after several retries. Use `fuser` when it's available (util-linux) and fall back to `lsof` (macOS, minimal Linux). This adds to ecosystem.config `kill_timeout`; it doesn't replace it.
 
-**Retry loop around `server.listen()`.** Sometimes the OS still hasn't released the socket even with `kill_timeout`, graceful shutdown, and the port cleanup in place. For that case, wrap `app.listen()` in a retry loop instead of exiting on the first failure:
+**App-level retry loop in `server.listen()`.** If the OS still hasn't released the socket after kill_timeout, graceful shutdown and the proactive kill, wrap `app.listen()` in a retry loop instead of exiting immediately:
 
 ```js
 function startServer(retries = 5) {
@@ -148,134 +143,109 @@ function startServer(retries = 5) {
 const server = startServer();
 ```
 
-- Retry only on `EADDRINUSE`. Exit immediately on any other error.
+- Retry only on `EADDRINUSE`. Exit hard on every other error.
 - The 2s delay gives the OS time to release the port between attempts.
+- Even with all the other layers in place, this retry is what ends an intermittent EADDRINUSE crash loop.
 
-**Clients should also retry `ECONNREFUSED`.** A worker or client that starts before its server has bound the port gets `ECONNREFUSED`. Treat `ECONNREFUSED` as retryable, along with network errors (`EAI_AGAIN`, `ECONNRESET`, `ETIMEDOUT`). This covers the startup race when the server and client launch together, for example when PM2 starts both in quick succession.
+**Client-side companion: also retry `ECONNREFUSED`.** A worker or client that starts before its server has bound the port gets `ECONNREFUSED`, not `EADDRINUSE`. Add `ECONNREFUSED` to the retryable errors alongside the network errors (`EAI_AGAIN`, `ECONNRESET`, `ETIMEDOUT`). This covers the startup race when the server and client launch at the same time (for example, PM2 starting both in quick succession).
 
 ### PM2 `cron_restart` Does Not Reliably Fire for Batch Jobs
 
-`cron_restart` with `autorestart: false` does not reliably restart a batch script that exits normally after its work is done. The script exits, PM2 marks it "stopped", and on some deployments the cron never fires again. Nothing logs an error or raises an alert; the job just stops running, possibly for weeks.
+PM2's `cron_restart` with `autorestart: false` does not reliably wake up a batch script that exits normally after doing its work. The script exits, PM2 marks it "stopped", and on some deployments the cron never fires again. There is no error and no alert: the job just stops running, and that can go unnoticed for weeks.
 
-**Fix:** For any run-once, batch, or cron-style PM2 process (digest posters, scrapers, daily scripts), make the system crontab the main scheduler and have it call `pm2 restart <name> --update-env`. Keep `cron_restart` in the ecosystem config only as documentation of the intended schedule.
+**Fix:** for any run-once, batch or cron-style PM2 process (digest posters, scrapers, daily scripts), make the system crontab the primary scheduler, with an entry that calls `pm2 restart <name> --update-env`. Keep `cron_restart` in `ecosystem.config.js` only as documentation, never as the only trigger.
 
 ## Cleanup Checklist (Before Session End)
 
-1. **Processes:** Stop any dev servers, watch commands, or background tasks you started.
-2. **Temp files:** Delete any scratch files you created.
-3. **Ports:** Confirm you haven't left a server bound to a port.
-4. **Git state:** Leave no uncommitted changes related to your task.
-5. **Context:** Make `context.md` show what is running and what isn't.
+1. **Processes:** stop any dev servers, watch commands or background tasks you started
+2. **Temp files:** delete any scratch files you created
+3. **Ports:** check that you haven't left a stray server bound to a port
+4. **Git state:** no uncommitted changes related to your task
+5. **Context:** `context.md` reflects what's running and what's not
 
 ## Rule Digest
 
-One line per lesson. Check the relevant lines when you work on the system they describe.
+One line per lesson.
 
-### Containers and process managers
-
-- **Docker bind mount refresh:** If a container must pick up changed host files, use `docker compose down && docker compose up -d`, not `docker compose restart`.
-- **Pass `--user` to every `docker exec` call:** If the container has a non-root application user, always pass `--user <username>` on every exec call.
-- **PM2 lifecycle traps:** Several PM2 behaviors cause failures that report nothing, so check for them whenever a PM2 service misbehaves around restarts or monitoring. One example: a flag that takes several values (`--stop-exit-codes 0 2`) treats the next bare number as a process id and restarts an unrelated app.
-- **`pm2 restart <name>` does not pick up ecosystem config changes:** It restarts with the config already in memory. Delete the process and start it again from the config file instead.
-- **PM2 crash loops from a DB dependency at startup:** A service that connects to Postgres (or any external DB) when its modules load can enter a tight restart loop if the DB isn't ready after a reboot. Retry the connection with backoff instead of exiting.
-- **PM2 scripts that exit periodically must use `autorestart: false` with `cron_restart`:** Required for data push scripts, sync jobs, and batch processors.
-- **`pm2 stop` does not survive a deploy:** `pm2 stop <app>` + `pm2 save` does not keep an app stopped if a deploy path restarts everything. Remove the app from the config or the deploy path as well.
-- **Suspending an autonomous agent needs a full checklist:** Stopping it in PM2 is not enough. Also remove its cron entries, its deploy hooks, and anything else that can restart it.
-
-### Bash and cron
-
-- **Stale git lock files:** Any script that runs git commands should check for stale lock files and remove them before it starts.
-- **Stale branch dedup lists:** An agent that skips work already listed in `git log` or `git branch -r` can act on stale data. Fetch before you build the list.
-- **Bash `set -u` with optional parameters:** Use `${N:-}` or `${N:-default}` for any positional parameter that might not be passed.
-- **`${VAR:-default}` vs `${VAR-default}`:** `:-` uses the default when the variable is unset OR empty; `-` uses it only when unset.
-- **`date +%H` breaks arithmetic:** `08` and `09` are invalid octal. Use `10#$(date +%H)` or `date +%-H`.
-- **`set -e` exits before error handlers run:** Capture exit codes inline with `cmd || VAR=$?`.
-- **Guard `git stash pop`:** Never call it unconditionally in a script; pop only if the stash step actually created a stash.
-- **`$HOSTNAME` is always set:** Never use `${HOSTNAME:-default}` as a bind-address guard.
-- **Cron scripts on remote machines should update themselves:** Scripts on hosts without a deploy pipeline should run `git pull --ff-only` at the start of each run.
-- **Cron PATH has two traps:** Cron's minimal PATH (`/usr/bin:/bin`) usually lacks both the global CLI bin directory and the node bin directory. Add both to PATH at the top of any script cron runs, or call binaries by absolute path.
-- **Set timeouts on every network call in unattended scripts:** That means `curl`, `ssh`, `openssl s_client`, `dig`, `nc`, and anything else that can block. A hang while the script holds a shared lock or flock blocks every later scheduled run for as long as the hang lasts.
-- **Alert on cron failures with an EXIT trap:** An unattended script that fails without alerting can leave expired auth unnoticed for days. Send alerts from an EXIT trap through a shared helper.
-- **Alert once, then stay quiet:** A monitoring script's marker must record whether an alert was already sent. If the condition stays broken and never produces a clean success, store a hash of the failure content, so a *different* problem still triggers an alert.
-- **CLI `-p` positional argument trap:** In a script that pipes stdin to `claude` and passes other flags after it, use `--print` instead of `-p` so the next argument isn't taken as the prompt.
-- **CLI `--model` takes short aliases:** CLI model flags often take aliases, not full API model IDs. Check which form the CLI expects.
-- **Overnight runs on a laptop or desktop:** A wake timer only works if the machine sleeps. A shut-down machine won't wake for the job.
-
-### Shell processes and parallel work
-
-- **Parallel Bash calls race on the shell's working directory:** Always `cd` to an absolute path inside each command.
-- **Follow-mode log commands piped into `head` leak a shell process:** `tail -f ... | head` or `pm2 logs ... | head` never exits. Use a non-follow form with a line limit.
-- **`pkill -f` and `pgrep -f` match their own shell:** The pattern also matches the shell whose command line contains it. Make the pattern unique, or use the `[x]yz` bracket trick.
-- **Parallel shell jobs can corrupt a merged report in two ways:** Heavy builds can drop output under resource pressure and still exit 0, so limit fan-out to 2 or 3 jobs at a time. Separately, jobs that echo multi-line results to the same stdout can interleave and put one item's lines under another's header. Give each job its own output file, read the files after all jobs finish, and check that each file exists and is not empty before you take a missing error as success.
-
-### Data stores and parsing
-
-- **ID-based cursor pagination for large tables:** Use `WHERE id > ? ORDER BY id LIMIT N`, not `LIMIT N OFFSET M`.
-- **Wrap every `JSON.parse()` of a DB row in try/catch:** This applies to metadata columns, config blobs, and event payloads. Never call a bare `JSON.parse` inside `.map()` over rows.
-- **Defensive JSON parsing in loops that advance a cursor:** If a batch loop moves a cursor or timestamp forward after the loop, one row that fails to parse stops the pipeline permanently. Catch the error, log it, and skip the row.
-- **Isolate failures per item in batch loops:** If one iteration throws without a guard, the whole batch stops. Catch errors per item and keep going.
-- **SQLite `.iterate()` cleanup:** Wrap it in try/finally so the cursor closes even when an error is thrown.
-- **SQLite `busy_timeout` alongside WAL:** WAL mode alone doesn't prevent `SQLITE_BUSY` under concurrent requests. Set `busy_timeout` as well.
-- **SQLite bind parameter limit:** Each statement has a limit (about 999 on older builds, up to 32766 on newer ones), so split `createMany` into chunks.
-- **SQLite UPSERT with optional columns:** Branch on whether the optional field was provided and use a separate statement for each case, so a missing value doesn't overwrite stored data with null.
-- **SQLite corruption check at startup:** Run `PRAGMA quick_check` at startup and restore from backup automatically if it fails. Power loss, OOM kills, and disk I/O errors can all corrupt the file.
-- **Prisma with the LibSQL adapter:** Don't pass `datasourceUrl` in the constructor; the adapter already manages the connection.
-- **JSON-file index updated by read-modify-write:** It needs an in-process lock AND atomic writes (write a temp file, then rename). An unlocked read-modify-write loses updates under concurrency and can corrupt the file. A bare "if the file is missing, write `[]`" init is a separate race.
-- **Using a data column as a state machine hides failures from recovery:** Track processing state explicitly, so a recovery pass can find items stuck partway.
-- **A "done" flag set after a handler call must depend on the handler's result:** If the flag is set just because the call returned, a handler that silently did nothing (an unrecognized payload, nothing written) is marked complete exactly like a success. Base the done write, and any "last success" timestamp, on what the handler actually wrote or returned. Leave calls that had no effect pending for retry. Check every similar handler and timestamp file, not just the one that broke.
-
-### Servers, APIs, and webhooks
-
-- **Express routes: null-check after a DB insert, and put try/catch in every handler:** A read right after a write can return null. Use `!== undefined` instead of `||` for nullable columns.
-- **Express `URLSearchParams(req.query)` drops repeated params:** Loop over the values and call `.append()` for each one.
-- **Limit background work queued by webhook handlers:** Count pending fire-and-forget tasks and return HTTP 503 above a cap.
-- **Use an array-based webhook queue, not a growing promise chain:** Process bursty events one at a time from a real queue.
-- **Validate webhook timestamps:** Reject stale or future-dated payloads.
-- **External API 429s:** Use exponential backoff AND a delay between requests in sequential loops.
-- **A health endpoint should check data freshness:** Report unhealthy when background sync jobs haven't written recently, not only when the DB is unreachable.
-- **`Promise.race` timeout wrappers leave a timer running:** Clear the `setTimeout` when the main promise settles.
-- **Node `fetch` (undici) default `headersTimeout` is about 300s:** It cuts off backends that send headers only after computing the whole body. Raise the timeout or stream the response.
-- **A module-level `process.env` read in an ES module runs before `dotenv.config()`:** Read env vars at call time, or make `import 'dotenv/config'` the first import.
-- **Null references in batch functions:** V8 may not collect large objects that stay in scope until the function returns. Set them to null when you are done with them in long batch functions. This doesn't apply to `for...of` loop variables, which are released when the block exits.
-- **Don't assign to a `const` loop variable in `for...of`:** It throws at runtime and can cause a crash loop. Use `let`.
-
-### File watchers
-
-- **Chokidar's `ignored` function receives the full path:** Match path segments, not substrings, or you will ignore unrelated files.
-- **Exclude files the service writes:** If a service watches a directory and also writes into it, exclude its own output files, or each write triggers another.
-- **Limit watcher depth** on large trees.
-
-### Validation and input
-
-- **Check that normalization output isn't empty:** `slugify()` and similar functions can return `''` or `['']` for empty or whitespace input. Return `[]` instead of an empty slug.
-- **Validate required fields in user-written config parsers:** Never read a required key by raw indexing (`d["type"]`, which fails with `KeyError: 'type'`). Check it and give a clear error.
-- **Validate the schema of client-side storage on load:** Data in `localStorage` or `sessionStorage` may have been written by an older version of the app.
-- **Validate email addresses before calling `smtplib`:** Do a basic sanity check before you send.
-
-### Agents and automation
-
-- **Long text transfer:** Never give the user long commands, URLs, or multi-line text to copy and paste by hand. Write it to a file or provide a link.
-- **`WebFetch`-style tools may run on a remote server, not on your local network:** Use `curl` for private or local URLs.
-- **Check that async work was followed through, not just started:** Any runner that creates a PR, ticket, or artifact for later pickup should check its own earlier outputs at the start of its next run.
-- **Gitignore runtime state in autonomous agent repos:** Gitignore every state file the loop writes.
-- **Copying an OAuth token from another container shares its refresh token:** If the source container rotates the token, the copy is revoked. Give each consumer its own login.
-- **Prefer a lock file to a cooldown alone for cron-run Node jobs:** This prevents overlapping runs.
-- **Cross-host job handoff: a failed push needs a pending marker:** If a primary/fallback wrapper pulls shared state, runs, and pushes the state back, treat a failed push as a separate case. Mark the file pending and push it again before the next pull. Add a lock that both hosts respect, not just a heartbeat check. Take multi-file locks in sorted order to avoid deadlock.
-- **A generator that claims to be the source of truth for live config is dangerous once the two diverge:** Compare the generated output with the live config before you install it.
-- **An "overdue job" check must not take its grace period from the job's own history:** A job that has never run has no history row, so it is treated as "too new" forever. Record when the watcher started watching each job, separately from the job's own history.
-- **A script that replaces a manual procedure brings back the procedure's original bugs:** Compare the script against the latest fixes to the procedure. Check results with content diffs (`rsync -ain`), not summary counts.
-- **Verify every change before you close a bundled PR as redundant:** Check each change in the diff against main separately.
-- **Multi-pass AI content generation:** Tell refinement passes to put editor notes at the bottom, and strip notes from both the start and the end of the output.
-- **Multi-phase AI research pipelines:** Organize research prompts as phases that narrow the candidates, with a disqualification check between phases.
-- **Vision and multimodal input in headless CLIs:** Some headless modes treat `@filepath` as plain text. Verify that the model actually received the image before you rely on it.
-- **Keep AI CLIs updated:** An outdated version can quietly break every model.
-- **Free AI tiers change:** Confirm a free CLI tier still exists before you build automation on it.
-
-### Build and frontend
-
-- **A Next.js standalone build in a git worktree puts the server under `.next/standalone/<path-from-repo-root>`:** Find `server.js` there, not at the top of the standalone directory.
-- **A collapsed `<details>` still mounts and parses all its children:** Mount heavy content only when the element is opened.
-
-### Always-loaded files
-
-- **Measure markup overhead before you cut content:** In files loaded every session (indexes, manifests, hook output), link syntax, repeated filenames, and stale comments can take more bytes than the content itself. Simplify the format first, and remove content only after the format is minimal.
+- **Docker bind mount refresh**: when a container must pick up updated host files, use `docker compose down && docker compose up -d`, not `docker compose restart`.
+- **Docker `exec` always needs `--user`**: if a container runs a non-root application user, pass `--user <username>` on every `docker exec` call.
+- **PM2 lifecycle traps**: when a PM2 service misbehaves around restarts or monitoring, suspect PM2's own behavior. Example: a variadic flag (`--stop-exit-codes 0 2`) swallows the next bare number as a process id and restarts an unrelated app.
+- **Long text transfer**: never give the user long commands, URLs or multi-line text to copy and paste by hand.
+- **Stale git lock files**: any automated script that runs git commands should check for and remove stale lock files first.
+- **Stale branch dedup lists**: an automated agent that gates new work on a dedup list built from `git log` or `git branch -r` can block, or act, on stale data. Fetch and prune before building the list.
+- **Bash `set -u` with optional parameters**: use `${N:-}` (empty default) or `${N:-default}` for any positional parameter that may not be passed.
+- **Bash `${VAR:-default}` vs `${VAR-default}`**: `:-` substitutes the default when `VAR` is unset OR empty; `-` only when it is unset.
+- **Python `smtplib`**: run a basic address sanity check before every send call.
+- **`pm2 restart <name>` ignores ecosystem config changes**: it restarts with the in-memory config. Use `pm2 delete <name> && pm2 start ecosystem.config.js --only <name>` (or `pm2 startOrReload`) to apply edits.
+- **PM2 crash loops from a DB dependency at startup**: a service that connects to Postgres (or any external DB) at module load can restart-loop if the DB isn't ready at first boot or after a reboot. Retry the connection with backoff instead of crashing.
+- **Bash `date +%H` in arithmetic**: zero-padded hours (`08`, `09`) are invalid octal. Use `$((10#$(date +%H)))` or `date +%-H`.
+- **Agent web-fetch tools may route through a remote edge, not your local network**: use `curl` from the shell for private or local URLs.
+- **A generated crontab must be edited at its source**: if the crontab is generated from a registry file, change the registry and regenerate. Hand edits are overwritten.
+- **Bash `set -e` kills error handlers before they fire**: in any `set -e` or `set -euo pipefail` script, capture exit codes inline with `cmd || VAR=$?`.
+- **Guard `git stash pop`**: never call it unconditionally in a script. Pop only if the matching stash was actually created.
+- **PM2 periodic-exit scripts**: any PM2 process that exits on completion (data pushes, sync jobs, batch processors) must pair `cron_restart` with `autorestart: false`, and should still have a system-cron trigger (see above).
+- **Cron wrappers on remote machines self-sync**: cron scripts on hosts with no deploy pipeline should run `git pull --ff-only` at the start of each run.
+- **`claude -p` vs `claude --print`**: in a script that pipes stdin to `claude`, use `--print` whenever other flags follow, so a following argument isn't parsed as the prompt.
+- **ID-based cursor pagination for large tables**: when batch-processing every row of a large table, page with `WHERE id > ? ORDER BY id LIMIT N`, never `LIMIT N OFFSET M`.
+- **Wrap every `JSON.parse()` of DB-stored JSON in try/catch**: metadata columns, config blobs and event payloads can hold malformed data.
+- **Confirm async follow-through, not just dispatch**: any runner that creates a PR, ticket or artifact for later pickup should start its next run by reconciling its own earlier outputs, without waiting for a downstream janitor to notice.
+- **Check that a CLI's headless mode supports multimodal input before relying on it**: some CLIs treat `@filepath` references as text only in non-interactive mode.
+- **File-watcher denylists: match path segments, not substrings**: an `ignored` function receives the full path, so a substring match on `node_modules` or `.git` also hits unrelated paths that contain those letters.
+- **`$HOSTNAME` is always set in Bash**: never use `${HOSTNAME:-default}` as a bind-address guard.
+- **SQLite `.iterate()` cleanup and watcher depth**: always wrap `.iterate()` in try/finally so the cursor closes on error, and set a depth limit on recursive file watchers.
+- **Saturation guard for background work in webhook handlers**: when a route spawns fire-and-forget work, count pending tasks and return HTTP 503 once a cap is exceeded.
+- **SQLite bind-parameter limit**: SQLite caps bind parameters per statement (about 999 on older builds, up to 32766 on newer ones). Chunk `createMany` and bulk inserts. Also check webhook timestamps before trusting them.
+- **Express route hygiene**: a DB write followed by a read can return null, so null-check it. Put try/catch in every route handler. Test nullable columns with `!== undefined`, not `||`.
+- **CLI model aliases vs SDK model IDs**: a CLI `--model` flag may take short aliases rather than full API model IDs. Check which form the tool expects.
+- **Health endpoint freshness gate**: `/health` should check that background sync jobs wrote recently, not just that the DB is reachable.
+- **Large objects in batch functions**: V8 doesn't always collect large objects that stay in scope until the function returns. Split the batch into smaller functions so the objects go out of scope.
+- **File-watcher feedback loop**: a service that watches a directory and also writes into it must exclude its own output files, or it re-triggers itself forever.
+- **`Promise.race` timeout leaves a dangling timer**: clear the `setTimeout` when the main promise settles.
+- **Defensive JSON parsing in cursor-advancing loops**: if a batch loop advances a cursor or timestamp after the loop, one bare `JSON.parse` throw stalls the pipeline permanently. Catch per row, log it, and keep going.
+- **SQLite `busy_timeout` alongside WAL**: WAL mode reduces contention but doesn't prevent `SQLITE_BUSY` under concurrent requests. Set `PRAGMA busy_timeout` as well.
+- **A JSON-file index updated by read-modify-write needs an in-process lock AND atomic tmp+rename writes**: without them, concurrent updates lose writes and can corrupt the file. A bare "if missing, write `[]`" init is a third, separate race.
+- **Cross-host job handoff: a failed push needs a pending marker**: in a primary/fallback wrapper that pulls shared state, runs, then pushes it back, a failed push must mark the file pending and re-push it before the next pull. Otherwise the other host's stale state silently overwrites the run. Add a real cross-host mutual-exclusion lock (not just a heartbeat heuristic), and acquire multi-file locks in sorted order to avoid deadlock.
+- **Prisma with a driver adapter**: when the adapter owns the connection (e.g. a LibSQL adapter), don't also pass `datasourceUrl` to the PrismaClient constructor.
+- **Monitoring scripts: alert once, then suppress via marker state**: the marker must record that an alert was already sent. If a condition stays broken with no clean recovery event, store a hash of the failure content rather than a boolean, so a *different* problem still alerts.
+- **External API 429s**: use exponential backoff on 429 and add a fixed delay between requests in sequential loops.
+- **Express `URLSearchParams(req.query)` drops repeated params**: iterate explicitly and call `.append()` for each value.
+- **A copied OAuth token gets revoked when the source rotates**: if you bootstrap one container's auth by copying another's token, the two share a refresh token, and rotation on one side breaks the other. Give each consumer its own login.
+- **SQLite UPSERT with optional columns**: branch on whether the optional field was provided and use a separate prepared statement for each case, so an omitted field doesn't overwrite stored data with null.
+- **SQLite corruption auto-detect and restore**: run `PRAGMA quick_check` at startup and restore from backup automatically when it fails (power loss, OOM kills mid-write and disk errors all cause corruption).
+- **Multi-pass AI content generation**: refinement passes lead with meta-commentary unless told not to. Tell the pass to put any editor notes at the bottom, and strip narration from both the start and the end of the output (the trailing strip only when the editor-notes heading is the last heading).
+- **Sequential webhook processing**: use an array-based queue with a single worker, not an ever-growing promise chain.
+- **Multi-phase AI research pipelines**: structure research-and-recommend agents as sequential phases with disqualification gates that narrow candidates before deeper research.
+- **`for...of` loop variables**: never assign to a `const` loop variable (it throws, and a crash loop follows). Nulling a loop variable "for GC" does nothing useful.
+- **Guard against empty slugs**: when deriving a URL segment from a string, return `[]` or reject when the result is empty.
+- **Every network call in an unattended shell script needs a timeout**: that covers `curl`, `ssh`, `openssl s_client`, `dig`, `nc` and the rest. A hang that holds a shared lock silently blocks every later scheduled run, potentially for days.
+- **Validate the client-side storage schema on load**: `localStorage`/`sessionStorage` data may come from an older version or be corrupt.
+- **Required fields in user-authored config parsers**: never read required YAML/JSON keys with raw indexing (`d["type"]` gives a cryptic `KeyError`). Validate and report which field is missing.
+- **Autonomous agent repos: gitignore runtime state**: gitignore every state file the loop writes.
+- **Bare `JSON.parse` inside `.map()` over DB rows**: one bad row crashes the whole request. Parse inside a guarded helper.
+- **String normalization output guard**: `slugify()` and similar functions can return `''` or `['']` for empty or whitespace input. Check the output.
+- **Verify a free tier or login method still works before depending on it**: CLI free tiers and auth paths get deprecated. Check before you build automation on one.
+- **Coding-agent CLI gotchas**: keep the CLI up to date, because stale versions can silently break every model. Variadic image flags swallow a positional prompt, so pass the prompt on stdin. Some exec modes echo the prompt in the output, which breaks naive output assertions in tests.
+- **Overnight scheduled runs on a laptop or VM host**: wake timers need the machine asleep, not shut down.
+- **Skill/config source of truth: edit the repo before the live copy**: then sync the live copy from the repo, never the other way.
+- **Cron PATH double trap**: cron's minimal PATH is missing both the agent CLI and `node`. Prepend both bin directories at the top of any cron-invoked script.
+- **Per-item failure isolation in batch loops**: wrap each iteration so one bad record doesn't abort the whole batch.
+- **`pm2 stop` is not durable against deploy-path restarts**: `pm2 stop <app>` plus `pm2 save` doesn't stop a deploy script from bringing the app back. Remove it from the ecosystem file or `pm2 delete` it.
+- **Cron failure alerting**: add an EXIT trap that calls a shared alert helper. Unattended scripts that fail silently are the main reason auth expiry goes unnoticed for days.
+- **Suspending an autonomous agent takes more than stopping it**: also remove its cron entries, process-manager entries, deploy hooks and any other trigger.
+- **Cron jobs that invoke an agent CLI must use an absolute binary path**: cron's PATH (`/usr/bin:/bin`) usually lacks `/usr/local/bin`.
+- **Parallel shell calls race on a persisted cwd**: always `cd` to an absolute path explicitly.
+- **A follow-mode log command piped into `head` leaks a shell process forever**: use a bounded read (`--lines N --nostream`, `tail -n N`) instead of `-f | head`.
+- **A data column used as a state machine hides failures from recovery**: make failure an explicit state that recovery can query.
+- **A generator that claims to be the source of truth for a live config is dangerous once it drifts**: diff the generator's output against the live config before you regenerate.
+- **A Next.js standalone build in a git worktree nests the server under `.next/standalone/<path-from-repo-root>`**: resolve the real `server.js` path rather than hardcoding it.
+- **A collapsed `<details>` still mounts and parses all its children**: lazy-mount heavy content.
+- **Module-level `process.env` reads in ES modules bake in the default before `dotenv.config()` runs**: read env vars at call time, or make `import 'dotenv/config'` the first import in the entrypoint.
+- **Node `fetch` (undici) has a default `headersTimeout` of about 300s**: it cuts slow non-streaming backends that send headers only after computing the whole body. Raise the timeout with a custom dispatcher.
+- **`pkill -f`/`pgrep -f` also match the shell whose command line contains the pattern**: `pkill -f 'node server.js'` can kill the very shell running it, plus any other session's process with that command line. Record the PID at start (`node server.js & echo $! > pidfile`) and kill that PID, or kill by port (`fuser -k <port>/tcp`) after confirming the owner with `ss -ltnp`. After an over-broad kill, check process-manager uptimes and `ps` etimes for collateral damage.
+- **Write memory or config files with the agent's file-writing tools, not `python3 -c` or a heredoc**: shell-based writes can trigger permission prompts even under broad permission modes.
+- **"Safe to close, nothing unique lost" is a claim about the whole bundled diff**: check each distinct change against main before you trust or make that closure.
+- **Parallel shell jobs (`cmd &` plus `wait`, or `xargs -P`) corrupt merged reports in two ways**: under resource pressure, heavy builds drop output even though the batch exits 0 (cap fan-out at 2 or 3), and multi-line results echoed to a shared stdout interleave and get attributed to the wrong item. Write each job's output to its own file and read the files after the fan-out finishes. Check that a log file exists and is non-empty before you trust that it shows no errors.
+- **An overdue-job check that takes its grace period from the job's first run row never fires for a job with zero rows**: a job that never ran looks permanently "too new to judge". The watcher must keep its own baseline (when it started watching each job) so a zero-row job ages out of the grace period and alerts. An indeterminate result is not a healthy one.
+- **A "mark done" write that only checks "did the call happen" also flags the handler's silent no-ops as done**: a payload the processor doesn't recognize gets marked complete with nothing written. Branch on what the step actually did (rows written, cleanup succeeded), and leave zero-effect calls pending so a retry can find them. The same applies to success-timestamp files that reset a retry cooldown. Check every sibling handler, not just the one that broke.
+- **A script that replaces a hand-run procedure starts out with the procedure's original bugs**: diff the script against the procedure's latest fixes (for example, an rsync exclude list that was corrected later). Count-based checks and `rsync -an` can both pass while the regression ships, so verify with content diffs (`rsync -ain`).
+- **Measure how much of an always-loaded file is signal and how much is syntax before trimming its content**: in a large index, link punctuation, repeated filenames and extensions can eat over half the bytes. Normalize the format first (plain `name: hook` lines, cold entries moved out), and prune real content only once the format is minimal.
